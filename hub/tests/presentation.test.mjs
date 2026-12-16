@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {known,number,count,scale,health,series,heatmap,chartBounds,operationNotice,activityDetails,detailText,chartHoverIndex,accountBenefits} from '../web/presentation.js';
+import {known,number,count,scale,health,series,heatmap,activityLabel,chartBounds,operationNotice,activityDetails,detailText,chartHoverIndex,accountBenefits} from '../web/presentation.js';
+test('History hover uses native calendar dates, compact counts and exact accessible totals',()=>{
+ const day={date:'2026-01-02',week:'2025-12-28',value:12345678};
+ assert.equal(activityLabel(day,'Daily').heading,'2 January 2026');
+ assert.equal(activityLabel(day,'Weekly').heading,'Week of 28 December 2025');
+ assert.equal(activityLabel(day,'Cumulative').amount,'12.3M');
+ assert.equal(activityLabel(day,'Cumulative').label,`Week of 28 December 2025 · ${number(day.value)} tokens · Cumulative total`);
+ assert.equal(activityLabel({...day,value:0},'Daily').amount,'0');
+});
 test('account credits distinguish unknown, zero, unlimited and negative balances',()=>{
  assert.equal(accountBenefits({}).credits,'Unavailable');
  for(const balance of [null,'','not-a-number','Infinity'])assert.equal(accountBenefits({benefits:{credits:{balance}}}).credits,'Unavailable');

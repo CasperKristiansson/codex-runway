@@ -1,7 +1,7 @@
 import { showInspector, hideInspector } from './inspector.js';
 import { createDropdown, closeDropdown, dropdownIsOpen } from './dropdown.js';
 import { App } from '@modelcontextprotocol/ext-apps';
-import { known, number, count, stamp, scale, health, series, heatmap, chartBounds, label, activityDetails, detailText, operationNotice, chartHoverIndex, accountBenefits } from './presentation.js';
+import { known, number, count, stamp, scale, health, series, heatmap, activityLabel, chartBounds, label, activityDetails, detailText, operationNotice, chartHoverIndex, accountBenefits } from './presentation.js';
 const uuid=()=>{if(crypto.randomUUID)return crypto.randomUUID();const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=[...b].map(v=>v.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;};
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -186,7 +186,7 @@ function benefitsView(a,full=false){
 function settings(){
  const root=el('div','settings-page');root.append(heading('Settings','Manage dashboard accounts, saved logins, and backups'));
  const logins=panel('Saved logins'),controls=el('div','toolbar');controls.append(button('Add Account…',()=>command('add'),mutationsDisabled()||data.status.recoveryPending),button('Save current login',()=>command('save'),mutationsDisabled()||data.status.recoveryPending),button('Reload',()=>command('reloadLogins'),mutationsDisabled()));if(data.status.canCancel)controls.append(button('Cancel',()=>command('cancel'),pending));if(data.status.recoveryPending)controls.append(button('Recover Switch',async()=>{if(await confirm('Recover interrupted switch','Native Runway may close and reopen Codex while resolving the saved transaction.','Recover'))await command('recover');},mutationsDisabled()));logins.append(note('Saved sessions stay in device-local Keychain. Switching closes and reopens Codex.'),controls);
- for(const login of data.savedLogins){const row=el('div','row'),identity=el('div','identity');identity.append(el('strong','',login.email),note(`Saved ${stamp(login.savedAt)} · device-local Keychain`));const actions=el('div','actions');actions.append(button('Switch',async()=>{if(await confirm(`Switch to ${login.email}?`,'Codex will close and reopen. Runway continues the transaction independently, verifies the selected identity, and preserves rollback/recovery. Close CLI clients first. Reopen this hub for completion status.','Switch and restart Codex'))await command('switch',{loginID:login.id});},mutationsDisabled()||data.status.recoveryPending),button('Forget',async()=>{if(await confirm('Forget saved login?',`Remove ${login.email} from device-local Keychain. Your current login and account history remain available.`,'Forget'))await command('forget',{loginID:login.id});},mutationsDisabled()||data.status.recoveryPending,'danger'));row.append(identity,actions);logins.append(row);}
+ for(const login of data.savedLogins){const row=el('div','row'),identity=el('div','identity');identity.append(el('strong','',login.email),note(`Saved ${stamp(login.savedAt)} · device-local Keychain`));if(login.needsSignIn)identity.append(note('Sign-in required. Use Add Account to renew this login.','error'));const actions=el('div','actions');actions.append(button('Switch',async()=>{if(await confirm(`Switch to ${login.email}?`,'Codex will close and reopen. Runway continues the transaction independently, verifies the selected identity, and preserves rollback/recovery. Close CLI clients first. Reopen this hub for completion status.','Switch and restart Codex'))await command('switch',{loginID:login.id});},mutationsDisabled()||data.status.recoveryPending),button('Forget',async()=>{if(await confirm('Forget saved login?',`Remove ${login.email} from device-local Keychain. Your current login and account history remain available.`,'Forget'))await command('forget',{loginID:login.id});},mutationsDisabled()||data.status.recoveryPending,'danger'));row.append(identity,actions);logins.append(row);}
  if(!data.savedLogins.length)logins.append(note('No saved logins. Save the currently signed-in account, or Add Account to sign in through the native flow.','empty'));if(data.status.loginMessage)logins.append(note(data.status.loginMessage,data.status.loginError?'error':'subtle'));
  const accounts=panel('Dashboard accounts');accounts.append(note('Active accounts contribute to current capacity. All accounts retain their saved History and Analytics.'));data.accounts.forEach((a,i)=>{const row=el('div','row account-setting'),identity=el('div','identity');row.append(el('span','order-index',String(i+1)));identity.append(el('strong','',a.name),note(`${a.email} · ${a.plan}`));if(a.current)identity.append(el('span','badge','Signed in'));const actions=el('div','actions');for(const [offset,text] of [[-1,'↑'],[1,'↓']]){const move=button(text,()=>command('move',{accountID:a.id,offset}),mutationsDisabled()||(offset<0?i===0:i===data.accounts.length-1),'icon-button');move.title=move.ariaLabel=`Move ${a.name} ${offset<0?'up':'down'}`;actions.append(move);}const enabled=button(a.enabled?'Active':'Inactive',()=>command('enable',{accountID:a.id,enabled:!a.enabled}),mutationsDisabled());enabled.classList.add('account-toggle');enabled.setAttribute('aria-pressed',a.enabled);enabled.setAttribute('aria-label',`${a.name}: ${a.enabled?'Active':'Inactive'} in dashboard`);enabled.title='Enable or exclude from current capacity; saved History and Analytics stay included in All accounts.';actions.append(enabled);row.append(identity,actions);const entry=el('div','account-settings-entry');entry.append(row,benefitsView(a,true));accounts.append(entry);});root.append(accounts,logins);
  const backup=panel('Backups'),b=data.backup;backup.append(note(b.destination||'Choose a native folder to start backups.'));const actions=el('div','toolbar');actions.append(button('Choose Folder…',()=>command('chooseBackupFolder'),mutationsDisabled()),button(b.working?'Backing up…':'Back Up Now',()=>command('backupNow'),mutationsDisabled()||!b.destination||b.working));backup.append(actions);
@@ -195,36 +195,100 @@ function settings(){
  if(uncertain)receipts.append(button('Retry last request with same ID',()=>command(uncertain.action,Object.fromEntries(Object.entries(uncertain).filter(([k])=>!['action','requestID'].includes(k))),uncertain.requestID),mutationsDisabled()));root.append(receipts);return root;
 }
 function history(){
- const root=el('div','history-page');root.append(heading('History','Profile totals and token activity',[accountFilter(),button(data.status.profileRefreshing?'Refreshing…':accountID?'Refresh profile':'Refresh active profiles',()=>command('refreshProfile',accountID?{accountID}:{}),mutationsDisabled()||data.status.recoveryPending||(!accountID&&!data.accounts.some(a=>a.enabled)))]));
- const h=datasets.get(`history:${accountID||''}`);if(!h){root.append(note('Loading saved profile…','empty'));return root;}
- if(!h.available){root.append(note('No saved profile yet. Refresh active profiles fetches active accounts. Select an inactive account to refresh it individually with a saved login.','empty'));return root;}
- const profile=el('section','history-profile'),identity=el('div','profile-identity'),avatar=el('div','profile-avatar');
- if(accountID)avatar.textContent=activeName().slice(0,2).toUpperCase();else {
-  const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
-  icon.innerHTML='<circle cx="9" cy="8" r="3"/><path d="M3 20v-3a6 6 0 0 1 12 0v3zM16 5a3 3 0 0 1 0 6v-6zM17 13a5 5 0 0 1 4 5v2h-4z"/>';avatar.append(icon);
+ const root=el('section','history-page'), toolbar=el('div','history-toolbar');
+ const refreshButton=button(data.status.profileRefreshing?'Refreshing…':accountID?'Refresh profile':'Refresh active profiles',
+  ()=>command('refreshProfile',accountID?{accountID}:{}),
+  mutationsDisabled()||data.status.recoveryPending||(!accountID&&!data.accounts.some(a=>a.enabled)), 'profile-refresh');
+ const arrow=el('span','','↻');arrow.setAttribute('aria-hidden','true');refreshButton.prepend(arrow);
+ toolbar.append(accountFilter(),refreshButton);root.append(toolbar);
+ const expired=data.accounts.filter(a=>a.needsSignIn&&(accountID?a.id===accountID:a.enabled));
+ if(expired.length){
+  const warning=el('div','history-warning');
+  warning.append(el('span','',`Sign-in required for ${expired.map(a=>a.email||a.name).join(', ')}.`),
+   button('Open Settings',()=>enter('settings')));
+  warning.title='Use Add Account in Settings to resume syncing.';
+  root.append(warning);
  }
- identity.append(avatar,el('h3','',activeName()));const account=data.accounts.find(a=>a.id===accountID);identity.append(note(account?`${account.email} · ${account.plan}`:`${h.savedCount} of ${h.accountCount} profiles saved`));profile.append(identity);
- const totals=metrics(['Lifetime tokens','Peak tokens','Longest chat','Current streak','Longest streak'].map(name=>[name,h.stats[name]]));totals.classList.add('profile-totals');profile.append(totals);
- const activity=panel();activity.classList.add('activity-calendar');const activityHead=el('div','panel-head');activityHead.append(el('h3','','Token activity'),segmented('Activity display',[['Daily','Daily'],['Weekly','Weekly'],['Cumulative','Cumulative']],mode,v=>{mode=v;render();}));activity.append(activityHead);
- if(!h.hasDailyData)activity.append(note('Daily coverage is incomplete. This view includes only saved profiles.','warn'));
- const weeks=heatmap(h.days,mode,data.generatedAt*1000),calendar=el('div','calendar'),grid=el('div','heatmap'),months=el('div','heatmap-months');
- for(const n of [grid,months])n.style.setProperty('--weeks',weeks.length);grid.role='group';grid.setAttribute('aria-label',`${mode} token activity. Arrow keys navigate; Home and End select the first and last cells.`);
- const details=el('output','heatmap-detail',mode==='Daily'?'Each cell is one day. Hover or use arrow keys to inspect activity.':mode==='Weekly'?'Each column is one week. Bar height shows its total tokens.':'Each column shows the running token total, filled from the bottom.');
- const cells=[],days=weeks.flat(),entry=days.findLastIndex(d=>!d.hidden&&d.value>0);
- days.forEach((d,index)=>{
-  const b=button('',()=>{},false);b.tabIndex=index===Math.max(0,entry)?0:-1;b.className=`heatmap-cell level-${d.level}`;if(d.hidden){b.style.visibility='hidden';b.setAttribute('aria-hidden','true');}
-  const dateLabel=mode==='Daily'?d.date:`Week of ${d.week}`,text=`${dateLabel} · ${count(d.value)} tokens${mode==='Cumulative'?' · Cumulative total':''}`;b.setAttribute('aria-label',`${dateLabel} · ${number(d.value)} tokens${mode==='Cumulative'?' · Cumulative total':''}`);
-  function inspect(){
-   details.textContent=text;cells.forEach((c,i)=>c.classList.toggle('is-inspected',mode==='Daily'?i===index:Math.floor(i/7)===Math.floor(index/7)));const rect=b.getBoundingClientRect();
-   showInspector(grid,{heading:dateLabel,rows:[{label:mode==='Daily'?'Tokens':mode==='Weekly'?'Weekly tokens':'Cumulative tokens',value:count(d.value),color:'#2e66c9'}]},{x:rect.left+rect.width/2,y:rect.top+rect.height/2},'heatmap');
-  }
-  b.onpointerenter=inspect;b.onfocus=()=>requestAnimationFrame(()=>{if(document.activeElement===b)inspect();});b.onblur=()=>{if(!grid.matches(':hover')){hideInspector(grid);cells.forEach(c=>c.classList.remove('is-inspected'));}};b.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();hideInspector(grid);cells.forEach(c=>c.classList.remove('is-inspected'));return;}const offsets={ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1};if(e.key in offsets||['Home','End'].includes(e.key)){e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?days.findLastIndex(c=>!c.hidden):Math.max(0,Math.min(cells.length-1,index+offsets[e.key]));if(!days[next].hidden){cells.forEach(c=>c.tabIndex=-1);cells[next].tabIndex=0;cells[next].focus();}}};cells.push(b);grid.append(b);
- });grid.onpointerleave=()=>{if(!grid.contains(document.activeElement)){hideInspector(grid);cells.forEach(c=>c.classList.remove('is-inspected'));}};
- let prior='';weeks.forEach((week,i)=>{const month=week[0].date.slice(0,7);if(month!==prior&&i>0&&i<weeks.length-2){const m=el('span','',new Date(week[0].date+'T12:00:00Z').toLocaleString(undefined,{month:'short',timeZone:'UTC'}));m.style.gridColumn=String(i+1);m.dataset.month=week[0].date.slice(5,7);months.append(m);}prior=month;});
- calendar.append(grid,months);activity.append(calendar);
- const legend=el('div','heatmap-legend');legend.append(el('span','','Less'));for(let level=0;level<5;level++)legend.append(el('i',`level-${level}`));legend.append(el('span','','More'));
- const calendarFooter=el('div','calendar-footer');calendarFooter.append(details,legend);activity.append(calendarFooter);profile.append(activity,note(`Saved ${stamp(h.fetchedAt)} · Activity can lag by about six hours`,'data-caption'));
- if(h.savedCount<h.accountCount)profile.append(note('Some accounts have no saved profile. Their activity is unavailable.','warn'));root.append(profile);return root;
+ if(data.status.profileError)root.append(note(data.status.profileError,'error'));
+ const h=datasets.get(`history:${accountID||''}`);
+ if(!h){root.append(note('Loading saved profile…','empty'));return root;}
+ const account=data.accounts.find(a=>a.id===accountID);
+ const identity=el('div','profile-identity'),avatar=el('div','profile-avatar');
+ avatar.setAttribute('aria-hidden','true');
+ if(account)avatar.textContent=Array.from(activeName()).slice(0,2).join('').toUpperCase();
+ else avatar.innerHTML='<svg viewBox="0 0 40 30"><circle cx="23" cy="8" r="6.4"/><path d="M10 25c0-5.3 6-9 13-9s13 3.7 13 9q0 2-3 2H13q-3 0-3-2Z"/><circle cx="10" cy="10" r="4.7"/><path d="M8 25H3q-2 0-2-2c0-4 5-7 10-7l2 .2C10 18 8 21 8 25Z"/></svg>';
+ const subtitle=el('div','profile-meta');
+ if(account)subtitle.append(el('span','',account.email),el('span','profile-plan',account.plan));
+ else if(h.available)subtitle.append(`${h.savedCount}/${h.accountCount} profiles saved`);
+ identity.append(avatar,el('h2','',activeName()),subtitle);root.append(identity);
+ if(!h.available){root.append(note('No saved profile yet. Refresh this profile or choose another account.','empty'));return root;}
+ refreshButton.title=`Saved ${stamp(h.fetchedAt)}. Activity can lag by about six hours.${account?'':' Refresh updates active accounts only.'}`;
+ const totals=metrics(['Lifetime tokens','Peak tokens','Longest chat','Current streak','Longest streak'].map(name=>[name,h.stats[name]]));
+ totals.classList.add('profile-totals');totals.children[2].title='Longest-running agent turn reported by Codex';
+ const head=el('div','activity-head');
+ head.append(el('h3','','Token activity'),segmented('Activity display',['Daily','Weekly','Cumulative'].map(m=>[m,m]),mode,v=>{mode=v;render();}));
+ root.append(totals,head);
+ if(!h.hasDailyData)root.append(note('Daily coverage is incomplete. This view includes only saved profiles.','warn'));
+ root.append(activityCalendar(h.days,mode,data.generatedAt*1000));
+ if(h.savedCount<h.accountCount)root.append(note('Some accounts have no saved profile. Their activity is unavailable.','warn'));
+ return root;
+}
+
+function activityCalendar(activity,display,now){
+ const weeks=heatmap(activity,display,now),days=weeks.flat();
+ const calendar=el('div','calendar'),grid=el('div','heatmap'),months=el('div','heatmap-months');
+ calendar.style.setProperty('--weeks',weeks.length);
+ grid.role='group';grid.setAttribute('aria-label',`${display} token activity. Arrow keys navigate. Home and End select the first and last cells.`);
+ const tip=el('div','activity-tooltip'),date=el('div'),value=el('strong'),amount=el('div','activity-amount');
+ amount.append(value,'tokens');tip.append(date,amount);
+ if(display==='Cumulative')tip.append(el('small','','Cumulative total'));
+ tip.hidden=true;tip.setAttribute('aria-hidden','true');
+ calendar.append(grid,months,tip);
+
+ // One focus target for the entire year. Keep the tooltip inside this calendar
+ // so scrolling, changing the account or switching modes cannot leave it behind.
+ const last=days.findLastIndex(d=>!d.hidden);
+ let entry=Math.max(0,days.findLastIndex(d=>!d.hidden&&d.value>0)),active=null;
+ function dismiss(){
+  active?.classList.remove('is-inspected');active=null;tip.hidden=true;
+ }
+ function inspect(cell,detail){
+  if(active===cell)return;
+  dismiss();active=cell;cell.classList.add('is-inspected');
+  date.textContent=detail.heading;value.textContent=detail.amount;tip.hidden=false;
+  const bounds=calendar.getBoundingClientRect(),rect=cell.getBoundingClientRect();
+  const x=rect.left-bounds.left+(rect.width-tip.offsetWidth)/2;
+  tip.style.left=Math.max(0,Math.min(x,bounds.width-tip.offsetWidth))+'px';
+  const above=rect.top-tip.offsetHeight-9;
+  tip.style.top=((above<$('content').getBoundingClientRect().top+4?rect.bottom+9:above)-bounds.top)+'px';
+ }
+ days.forEach((day,index)=>{
+  if(day.hidden){grid.append(el('span'));return;}
+  const detail=activityLabel(day,display);
+  const cell=el('button',`heatmap-cell level-${day.level}`);cell.type='button';
+  cell.setAttribute('aria-label',detail.label);cell.tabIndex=index===entry?0:-1;
+  cell.onpointerenter=cell.onclick=()=>inspect(cell,detail);
+  cell.onfocus=()=>{
+   grid.children[entry].tabIndex=-1;entry=index;cell.tabIndex=0;
+   inspect(cell,detail);
+  };
+  cell.onblur=()=>{if(active===cell)dismiss();};
+  cell.onkeydown=e=>{
+   if(e.key==='Escape'){dismiss();return;}
+   const next={ArrowLeft:index-7,ArrowRight:index+7,ArrowUp:index-1,ArrowDown:index+1,Home:0,End:last}[e.key];
+   if(next===undefined)return;
+   e.preventDefault();grid.children[Math.max(0,Math.min(last,next))].focus();
+  };
+  grid.append(cell);
+ });
+ grid.onpointerleave=e=>{if(e.pointerType!=='touch')dismiss();};
+ grid.onpointerover=e=>{if(e.target.tagName==='SPAN')dismiss();};
+ weeks.forEach(([first],index)=>{
+  if(!index||index===weeks.length-1||first.date.slice(0,7)===weeks[index-1][0].date.slice(0,7))return;
+  const month=el('span','',new Date(first.date+'T00:00:00Z').toLocaleString('en-GB',{month:'short',timeZone:'UTC'}));
+  month.style.gridColumn=String(index+1);months.append(month);
+ });
+ return calendar;
 }
 function activityPanel(title,type,group,days,changeDays,changeGroup,showPeriod=true){
  const a=datasets.get(`analytics:${accountID||''}`),p=panel(),controls=el('div','toolbar');if(showPeriod)controls.append(segmented(`${title} period`,[['7','7d'],['30','30d'],['365','1y']],String(days),v=>{changeDays(Number(v));render();}));if(changeGroup)controls.append(select('Group by',type==='usage'?[['features','Feature'],['models','Model'],['surfaces','Surface']]:[['models','Model'],['surfaces','Surface']],group,v=>{changeGroup(v);render();},`${type} grouping`));const head=el('div','panel-head');head.append(el('h3','',title),controls);p.append(head);
@@ -264,7 +328,11 @@ function render(){
   const candidate=[...$('content').querySelectorAll('button,select,input,svg')].find(n=>focusKey?n.dataset.focusKey===focusKey:focusLabel?n.getAttribute('aria-label')===focusLabel:n.textContent===focusText);candidate?.focus({preventScroll:true});
  }
  $('content').scrollTop=scrollTop;
- for(const name of ['usageError','profileError','analyticsError'])if(data.status[name]&&((tab==='overview'&&name==='usageError')||(tab==='history'&&name==='profileError')||(tab==='analytics'&&name==='analyticsError')))$('view').prepend(note(data.status[name],'error'));
+ for(const name of ['usageError','analyticsError'])if(data.status[name]&&((tab==='overview'&&name==='usageError')||(tab==='analytics'&&name==='analyticsError')))$('view').prepend(note(data.status[name],'error'));
+ if(tab==='analytics'){
+  const expired=data.accounts.filter(a=>a.needsSignIn&&(accountID?a.id===accountID:a.enabled));
+  if(expired.length)$('view').prepend(note(`Sign-in required for ${expired.map(a=>a.email||a.name).join(', ')}. Use Add Account in Settings to resume syncing.`,'error'));
+ }
  if(data.accountsTruncated)$('view').prepend(note(`Showing the first 128 of ${data.accountCount} accounts. Use native Runway for the complete account list.`, 'warn'));
 
 }

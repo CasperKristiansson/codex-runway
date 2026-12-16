@@ -74,6 +74,14 @@ export function series(accounts, type, group, days, now=Date.now()) {
  const rows=[...buckets].sort((a,b)=>a[0].localeCompare(b[0])).map(([day,b])=>({day,values:Object.fromEntries(names.map(n=>[n,n==='Other'?[...b].filter(([k])=>!selected.includes(k)).reduce((s,[,v])=>s+v,0):b.get(n)??0]))}));
  return {names,rows,total:[...totals.values()].reduce((s,v)=>s+v,0),totals:Object.fromEntries(totals)};
 }
+const activityDate = new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
+export function activityLabel(day,mode) {
+ const daily=mode==='Daily';
+ const date=activityDate.format(new Date((daily?day.date:day.week)+'T00:00:00Z'));
+ const heading=daily?date:`Week of ${date}`;
+ return {heading,amount:count(day.value,'short'),
+  label:`${heading} · ${number(day.value)} tokens${mode==='Cumulative'?' · Cumulative total':''}`};
+}
 export function heatmap(days,mode,now=Date.now()) {
  const today=new Date(now);today.setUTCHours(0,0,0,0);
  const first=new Date(today.getTime()-364*86400000);first.setUTCDate(first.getUTCDate()-first.getUTCDay());
