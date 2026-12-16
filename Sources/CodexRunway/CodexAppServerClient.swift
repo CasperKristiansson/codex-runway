@@ -116,7 +116,7 @@ struct ChatGPTAccount: Decodable, Equatable {
 }
 
 struct RateLimitSnapshot: Decodable {
-    let primary: LimitWindow
+    let primary: LimitWindow?
     let planType: String?
     var secondary: LimitWindow? = nil
 }
@@ -134,7 +134,9 @@ struct ResetCredits: Decodable {
 enum CodexAppServerError: LocalizedError {
     case executableNotFound
     case invalidResponse
+    case quotaWindowUnavailable
     case authenticationExpired
+    case unauthorized
     case server(String)
 
     var errorDescription: String? {
@@ -143,8 +145,12 @@ enum CodexAppServerError: LocalizedError {
             return "Codex CLI was not found. Set its path in Settings."
         case .invalidResponse:
             return "Codex returned an invalid usage response."
+        case .quotaWindowUnavailable:
+            return "Codex did not report an allowance window with a refill time. Saved usage has been retained."
         case .authenticationExpired:
             return "This Codex login has expired or was revoked. Sign in again."
+        case .unauthorized:
+            return "Codex rejected the request (401). Try refreshing again. If this continues, sign in again."
         case .server(let message):
             return message
         }
@@ -254,6 +260,28 @@ actor CodexAppServerClient {
         return identity
     }
 
+    /// Routine reads let Codex renew credentials when due. Only an ambiguous
+    /// rejection of a saved account warrants one explicit refresh and retry.
+    private func readUsage(method: String, isolated: Bool) async throws -> (AccountReadResponse, Data) {
+        func identity(refresh: Bool) async throws -> AccountReadResponse {
+            try JSONDecoder().decode(AccountReadResponse.self,
+                from: await request(method: "account/read", params: ["refreshToken": refresh]))
+        }
+        func read() async throws -> Data {
+            try await request(method: method, params: method == "account/usage/read" ? [:] : nil)
+        }
+        let before = try await identity(refresh: false)
+        do {
+            return (before, try await read())
+        } catch CodexAppServerError.unauthorized where isolated {
+            guard before.account?.type == "chatgpt", before.account?.email?.isEmpty == false,
+                  try await identity(refresh: true) == before else {
+                throw CodexAppServerError.invalidResponse
+            }
+            return (before, try await read())
+        }
+    }
+
     func readActiveProfile(executablePath: String? = nil, home: URL? = nil,
                            configuration: CodexLoginConfiguration? = nil) async throws -> ActiveAccountProfile {
         try start(executablePath: executablePath, home: home, configuration: configuration)
@@ -263,10 +291,8 @@ actor CodexAppServerClient {
             "capabilities": ["experimentalApi": true]
         ])
         notify(method: "initialized")
-        let before = try JSONDecoder().decode(AccountReadResponse.self,
-            from: await request(method: "account/read", params: ["refreshToken": home != nil]))
-        let usage = try JSONDecoder().decode(ProfileUsageResponse.self,
-            from: await request(method: "account/usage/read", params: [:]))
+        let (before, data) = try await readUsage(method: "account/usage/read", isolated: home != nil)
+        let usage = try JSONDecoder().decode(ProfileUsageResponse.self, from: data)
         let after = try JSONDecoder().decode(AccountReadResponse.self,
             from: await request(method: "account/read", params: ["refreshToken": false]))
         guard before == after, before.account?.email?.isEmpty == false else {
@@ -286,9 +312,7 @@ actor CodexAppServerClient {
         )
         guard !initialization.isEmpty else { throw CodexAppServerError.invalidResponse }
         notify(method: "initialized")
-        let accountData = try await request(method: "account/read", params: ["refreshToken": home != nil])
-        let rateLimitData = try await request(method: "account/rateLimits/read", params: nil)
-        let identity = try JSONDecoder().decode(AccountReadResponse.self, from: accountData)
+        let (identity, rateLimitData) = try await readUsage(method: "account/rateLimits/read", isolated: home != nil)
         let limits = try JSONDecoder().decode(RateLimitsReadResponse.self, from: rateLimitData)
         let benefits: AccountBenefitsUpdate
         if let accountID = limits.accountId {
@@ -495,9 +519,20 @@ actor CodexAppServerClient {
         else { return }
 
         if let error = value["error"] as? [String: Any], let message = error["message"] as? String {
-            let authenticationCodes = ["token_revoked", "refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated", "401 unauthorized"]
-            if authenticationCodes.contains(where: { message.lowercased().contains($0) }) {
+            let details = error["data"] as? [String: Any]
+            // Codex can report the same permanent failure as either a backend
+            // code or a human-readable CLI message without an HTTP status.
+            let authenticationCodes = ["token_revoked", "refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated"]
+            let permanentMessages = ["refresh token was revoked", "refresh token has been revoked",
+                                     "refresh token has expired", "refresh token expired",
+                                     "refresh token was already used", "refresh token has already been used"]
+            let normalized = message.lowercased()
+            let code = (details?["code"] as? String)?.lowercased()
+            if authenticationCodes.contains(where: { normalized.contains($0) || code == $0 })
+                || permanentMessages.contains(where: normalized.contains) {
                 continuation.resume(throwing: CodexAppServerError.authenticationExpired)
+            } else if normalized.contains("401 unauthorized") || error["code"] as? Int == 401 || details?["status"] as? Int == 401 {
+                continuation.resume(throwing: CodexAppServerError.unauthorized)
             } else {
                 continuation.resume(throwing: CodexAppServerError.server(message))
             }

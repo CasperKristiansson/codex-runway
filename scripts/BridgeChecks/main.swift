@@ -60,7 +60,10 @@ private final class LifecycleFixture {
 @main
 struct BridgeChecks {
     static func check(_ value: @autoclosure () throws -> Bool, _ message: String = "Hub check failed", line: UInt = #line) throws { let result = try value(); precondition(result, message, line: line) }
-    @MainActor private final class Flags { var failed = false }
+    @MainActor private final class Flags {
+        var failed = false
+        var savedSessionExpired = false
+    }
     @MainActor private final class DisconnectGate {
         var holdNextReply = false
         var holding = false
@@ -91,6 +94,7 @@ struct BridgeChecks {
         let suite = "runway-hub-checks.\(UUID())", defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let time = Date.now, reset = time.addingTimeInterval(72 * 3600)
+        var clock = time
         var first = CodexAccount(name: "Primary", email: "first@example.com", planName: "Pro 20×", externalAccountID: "one")
         var second = CodexAccount(name: "Reserve", email: "second@example.com", planName: "Pro 5×", externalAccountID: "two")
         first.creditBalance = CreditBalanceSnapshot(balance: "12345.6789", unlimited: false, fetchedAt: time)
@@ -140,7 +144,11 @@ struct BridgeChecks {
             readLoginConfiguration: { config }, verifyLogin: {
                 await withCheckedContinuation { verifyGate = $0 }
                 return response(second.email)
-            }, readSavedUsage: { _, _ in savedCalls += 1; return usage(second.email, id: "two") }, readSavedProfile: { id, _ in
+            }, readSavedUsage: { _, _ in
+                savedCalls += 1
+                if flags.savedSessionExpired { throw CodexAppServerError.authenticationExpired }
+                return usage(second.email, id: "two")
+            }, readSavedProfile: { id, _ in
                 precondition(id == secondLogin.id); savedProfileCalls += 1
                 return ActiveAccountProfile(identity: response(second.email), usage: ProfileUsageResponse(summary: second.profile!.summary, dailyUsageBuckets: second.profile!.dailyUsageBuckets))
             }, readSavedAnalytics: { id, _, _, _, _ in
@@ -148,7 +156,7 @@ struct BridgeChecks {
                 var update = AnalyticsUpdate(); update.messages = []; return update
             }, readAnalyticsThreads: { _ in [] }, synchronizeSavedLogin: {}, closeDesktop: {
                 lifecycle.closes += 1; lifecycle.isOpen = false; fixture.open = false; return true
-            }, openDesktop: { lifecycle.opens += 1; lifecycle.isOpen = true }, desktopIsOpen: { lifecycle.isOpen }, now: { time }, readProfile: {
+            }, openDesktop: { lifecycle.opens += 1; lifecycle.isOpen = true }, desktopIsOpen: { lifecycle.isOpen }, now: { clock }, readProfile: {
                 ActiveAccountProfile(identity: response(first.email), usage: ProfileUsageResponse(summary: first.profile!.summary, dailyUsageBuckets: first.profile!.dailyUsageBuckets))
             }, readAccount: {
                 quotaCalls += 1
@@ -206,6 +214,14 @@ struct BridgeChecks {
         for _ in 0..<1000 { if hub.operations.last?.state != "running" { break }; await Task.yield() }
         try check(store.accounts == successful && hub.operations.last?.state == "failed")
         try check(!String(decoding: hub.reply(try wire("snapshot")), as: UTF8.self).contains("NEVER_EXPORT"))
+        flags.savedSessionExpired = true
+        await store.refreshUsage(accountID: second.id)
+        let expiredRows = try reply(wire("snapshot"))["accounts"] as! [[String: Any]]
+        let expiredRow = expiredRows.first { $0["id"] as? String == second.id.uuidString }
+        try check(expiredRow?["needsSignIn"] as? Bool == true)
+        try check((expiredRow?["refreshError"] as? String)?.contains("Add Account") == true)
+        try check(store.accounts == successful)
+        flags.savedSessionExpired = false
         // Native edits reconcile on the next cached read, including preferences.
         store.setAccountEnabled(id: second.id, enabled: false)
         store.displayPreferences.showsPercent = true
@@ -253,9 +269,13 @@ struct BridgeChecks {
         try check(try reply(wire("command", ["action": "switch", "loginID": secondLogin.id, "requestID": UUID().uuidString]))["operationID"] as? String == switchReceipt["operationID"] as? String)
         try check(try reply(wire("command", ["action": "cancel", "requestID": UUID().uuidString]))["error"] != nil)
         try check(try Data(contentsOf: auth) == incoming)
+        clock = time.addingTimeInterval(1)
         verifyGate?.resume(); verifyGate = nil
         for _ in 0..<1000 { if hub.operations.last?.state != "running" { break }; await Task.yield() }
         try check(lifecycle.opens == 1 && hub.operations.last?.state == "completed" && recovery.record == nil)
+        try check(store.activeAccountID == second.id && store.accounts.last?.latestSnapshot?.capturedAt == clock)
+        try check(store.accounts.last?.latestSnapshot?.usedPercent == 50, "The switch should display its verified usage")
+        try check(store.savedLoginsNeedingSignIn.isEmpty, "A verified session should clear its sign-in warning")
         let reopened = RunwayHubController(store: store, backups: backups, defaults: defaults, openNative: {})
         try check(reopened.operations.last?.id == hub.operations.last?.id)
         try check(try reply(switchWire)["operationID"] as? String == switchReceipt["operationID"] as? String)

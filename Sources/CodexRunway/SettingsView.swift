@@ -71,6 +71,10 @@ struct SettingsView: View {
                     HStack {
                         Text(login.email).font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if store.savedLoginsNeedingSignIn.contains(login.id) {
+                            Text("Sign-in required").font(.caption).foregroundStyle(.orange)
+                                .help(LoginSwitchError.savedSessionExpired.localizedDescription)
+                        }
                         Button("Switch") { Task { await store.switchLogin(id: login.id) } }
                             .disabled(store.loginActionsDisabled || store.loginRecoveryPending)
                             .accessibilityLabel("Switch to \(login.email) and open Codex")

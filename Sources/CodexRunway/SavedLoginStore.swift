@@ -27,6 +27,7 @@ enum LoginSwitchError: LocalizedError {
     case fileOperationFailed
     case keychain(OSStatus)
     case missingSavedLogin
+    case savedSessionExpired
     case currentVerificationFailed
     case verificationFailed
     case recoveryRequired
@@ -50,6 +51,7 @@ enum LoginSwitchError: LocalizedError {
         case .fileOperationFailed: "The Codex credential file could not be updated."
         case .keychain(let status): "Saved logins could not be accessed in macOS Keychain (\(status))."
         case .missingSavedLogin: "This saved login is unavailable. Save it again after signing in normally."
+        case .savedSessionExpired: "This saved login has expired or was revoked. Use Add Account in Settings to sign in again."
         case .currentVerificationFailed: "Your current login could not be verified. Sign in again in Codex, then save the login."
         case .verificationFailed: "The selected login could not be verified. Your previous login was restored. Sign in normally to the selected account and save it again."
         case .recoveryRequired: "Switching could not finish safely. Close all Codex clients and check the selected account before reopening Codex. Your saved logins remain in Keychain."

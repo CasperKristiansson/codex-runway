@@ -174,7 +174,13 @@ final class RunwayHubController {
             if let index = operations.firstIndex(where: { $0.id == operation.id }) {
                 let failed = failure(for: request)
                 operations[index].state = outcome == "completed" && failed ? "failed" : outcome
-                operations[index].message = operations[index].state == "failed" ? "Operation needs attention. See native Runway for details; saved data is retained." : operations[index].state == "cancelled" ? "Native operation cancelled before committing a change." : "Native operation completed."
+                switch operations[index].state {
+                case "failed":
+                    let loginHelp = request.action == "switch" ? store.loginActionHelp : nil
+                    operations[index].message = loginHelp ?? "Operation needs attention. See native Runway for details; saved data is retained."
+                case "cancelled": operations[index].message = "Native operation cancelled before committing a change."
+                default: operations[index].message = "Native operation completed."
+                }
                 operations[index].finishedAt = .now
                 try? persist()
             }

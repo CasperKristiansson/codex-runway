@@ -15,11 +15,13 @@ final class RunwayStore: ObservableObject {
     @Published private(set) var isRefreshingProfile = false
 
     @Published private(set) var savedLogins: [SavedLoginProfile] = []
+    @Published private(set) var savedLoginsNeedingSignIn: Set<String> = []
     @Published private(set) var isManagingLogin = false
     @Published private(set) var refreshingSavedAccountID: UUID?
     @Published private(set) var savedUsageErrors: [UUID: String] = [:]
     @Published private(set) var loginStatusMessage: String?
     @Published private(set) var loginStatusIsError = false
+    private(set) var loginActionHelp: String?
     @Published private(set) var loginRecoveryPending = false
     @Published private(set) var loginCanCancel = false
     private var loginTask: Task<Void, Never>?
@@ -51,6 +53,7 @@ final class RunwayStore: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private let defaults: UserDefaults
     private let forecastJournal: ForecastJournal
+    private var backgroundRefreshing = false
     private let analyticsArchiveStore: AnalyticsArchiveStore
     private let analyticsClient: AnalyticsClient
     private let analyticsEnabled: Bool
@@ -153,6 +156,7 @@ final class RunwayStore: ObservableObject {
             self.setLoginMessage("Saving current login…")
             let configuration = try await self.readLoginConfiguration()
             let profile = try self.loginSwitcher.saveCurrent(configuration: configuration)
+            self.clearSavedLoginFailure(profile)
             self.reloadSavedLogins()
             self.setLoginMessage("Saved login for \(profile.email).")
         }
@@ -169,6 +173,7 @@ final class RunwayStore: ObservableObject {
             try Task.checkCancellation()
             self.loginCanCancel = false
             let profile = try self.loginSwitcher.importLogin(data, configuration: configuration)
+            self.clearSavedLoginFailure(profile)
             self.reloadSavedLogins()
             self.setLoginMessage("Added \(profile.email).")
         }
@@ -181,6 +186,7 @@ final class RunwayStore: ObservableObject {
             if try self.loginSwitcher.preflight(id: id, configuration: configuration) {
                 try self.loginSwitcher.syncCurrentIfSaved()
                 self.reloadSavedLogins()
+                if let profile = self.savedLogins.first(where: { $0.id == id }) { self.selectLoginProfile(profile) }
                 self.setLoginMessage("This account is already selected.")
                 if openCodex, !self.desktopIsOpen() {
                     try self.loginSwitcher.requireClosed()
@@ -190,15 +196,23 @@ final class RunwayStore: ObservableObject {
                 return
             }
             self.setLoginMessage("Checking saved session…")
-            do { _ = try await self.readSavedUsage(id, configuration) }
-            catch CodexAppServerError.authenticationExpired {
-                throw CodexAppServerError.server("This saved login has expired or was revoked. Use Add Account to sign in again.")
+            let usage = try await self.checkSavedSession(id) {
+                try await self.readSavedUsage(id, configuration)
             }
             try Task.checkCancellation()
             try await self.withDesktopClosed(reopen: openCodex) {
                 let profile = try await self.loginSwitcher.activate(id: id, configuration: configuration,
                     verify: self.verifyLogin, progress: { self.setLoginMessage($0) })
-                self.selectLoginProfile(profile)
+                if self.matches(usage, login: profile) {
+                    let index = self.resolveOrCreateAccount(for: usage)
+                    self.activeAccountID = self.accounts[index].id
+                    self.refreshError = nil
+                    if !self.appendUsage(usage, index: index) {
+                        self.savedUsageErrors[self.accounts[index].id] = CodexAppServerError.quotaWindowUnavailable.localizedDescription
+                    }
+                } else {
+                    self.selectLoginProfile(profile)
+                }
                 self.setLoginMessage("Selected \(profile.email).")
             }
         }
@@ -218,9 +232,7 @@ final class RunwayStore: ObservableObject {
     }
 
     private func selectLoginProfile(_ profile: SavedLoginProfile) {
-        activeAccountID = accounts.first {
-            $0.email.lowercased() == profile.email && ($0.externalAccountID == nil || $0.externalAccountID == profile.accountID)
-        }?.id
+        activeAccountID = accounts.first { matches($0, login: profile) }?.id
     }
 
     /// A declined/cancelled quit never enters the credential transaction. Once
@@ -267,6 +279,7 @@ final class RunwayStore: ObservableObject {
         guard !loginActionsDisabled, !loginRecoveryPending else { return }
         do {
             try loginSwitcher.forget(id: id)
+            savedLoginsNeedingSignIn.remove(id)
             reloadSavedLogins()
             setLoginMessage("Saved login removed.")
         } catch { setLoginMessage(error.localizedDescription, isError: true) }
@@ -280,18 +293,21 @@ final class RunwayStore: ObservableObject {
         isManagingLogin = true
         loginStatusMessage = nil
         loginStatusIsError = false
+        loginActionHelp = nil
         defer { isManagingLogin = false; loginCanCancel = false; loginTask = nil }
         let task = Task { @MainActor in
             do { try await action() }
             catch is CancellationError { self.setLoginMessage("Cancelled. No account switch was committed.") }
             catch {
+                var actionHelp: String?
                 if let failure = error as? LoginSwitchError {
                     switch failure {
                     case .recoveryRequired, .credentialsChanged, .currentVerificationFailed: self.activeAccountID = nil
+                    case .savedSessionExpired: actionHelp = failure.localizedDescription
                     default: break
                     }
                 }
-                self.setLoginMessage(error.localizedDescription, isError: true)
+                self.setLoginMessage(error.localizedDescription, isError: true, actionHelp: actionHelp)
             }
             // Keep refreshes blocked if a journal remains or Keychain is unavailable.
             do { self.loginRecoveryPending = try self.loginSwitcher.hasPendingRecovery() }
@@ -301,32 +317,79 @@ final class RunwayStore: ObservableObject {
         await task.value
     }
 
-    private func setLoginMessage(_ message: String, isError: Bool = false) {
+    private func setLoginMessage(_ message: String, isError: Bool = false, actionHelp: String? = nil) {
+        loginActionHelp = actionHelp
         loginStatusMessage = message
         loginStatusIsError = isError
+    }
+
+    private func checkSavedSession<T>(_ id: String, read: () async throws -> T) async throws -> T {
+        do {
+            let result = try await read()
+            if savedLoginsNeedingSignIn.contains(id), let login = savedLogins.first(where: { $0.id == id }) {
+                clearSavedLoginFailure(login)
+            }
+            return result
+        } catch CodexAppServerError.authenticationExpired {
+            savedLoginsNeedingSignIn.insert(id)
+            throw LoginSwitchError.savedSessionExpired
+        }
+    }
+
+    private func clearSavedLoginFailure(_ login: SavedLoginProfile) {
+        savedLoginsNeedingSignIn.remove(login.id)
+        for account in accounts where matches(account, login: login) {
+            if savedUsageErrors[account.id] == LoginSwitchError.savedSessionExpired.localizedDescription {
+                savedUsageErrors[account.id] = nil
+            }
+        }
     }
 
     func startAutomaticRefresh(interval: TimeInterval = 15 * 60) {
         guard refreshTimer == nil else { return }
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.refreshActiveAccount() }
+            Task { @MainActor [weak self] in await self?.refreshBackgroundAccounts() }
         }
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.refreshActiveAccount() }
+            Task { @MainActor [weak self] in await self?.refreshBackgroundAccounts() }
         }
         Task { [weak self] in
             guard let self else { return }
             let hasSavedAccounts = !self.accounts.isEmpty
-            let succeeded = await self.refreshActiveAccount(presentFailure: !hasSavedAccounts)
+            let succeeded = await self.refreshBackgroundAccounts(presentFailure: !hasSavedAccounts)
             if !succeeded {
                 try? await Task.sleep(for: .seconds(10))
-                _ = await self.refreshActiveAccount(presentFailure: !hasSavedAccounts)
+                _ = await self.refreshBackgroundAccounts(presentFailure: !hasSavedAccounts)
             }
         }
+    }
+
+    @discardableResult
+    private func refreshBackgroundAccounts(presentFailure: Bool = true) async -> Bool {
+        guard !backgroundRefreshing, !loginActionsDisabled, !loginRecoveryPending else { return false }
+        backgroundRefreshing = true
+        defer { backgroundRefreshing = false }
+        let succeeded = await refreshActiveAccount(presentFailure: presentFailure, collectAnalytics: false)
+        // Reuse the same cadence and isolated saved-session path. Disabled
+        // accounts are never polled, and Codex's selected login is untouched.
+        for account in dashboardAccounts where account.id != activeAccountID {
+            guard refreshTimer != nil, !Task.isCancelled else { break }
+            guard let candidate = accounts.first(where: { $0.id == account.id }), candidate.isEnabled else { continue }
+            // A confirmed revocation cannot be fixed by the timer. Manual
+            // refresh and a new sign-in can still clear this state.
+            if let login = savedLogin(for: candidate), savedLoginsNeedingSignIn.contains(login.id) { continue }
+            if now().timeIntervalSince(candidate.latestSnapshot?.capturedAt ?? .distantPast) >= 15 * 60,
+               canRefreshUsage(for: candidate) { await refreshUsage(accountID: candidate.id) }
+        }
+        if succeeded, analyticsEnabled, let id = activeAccountID,
+           let externalID = accounts.first(where: { $0.id == id })?.externalAccountID {
+            await refreshAnalytics(accountID: id, externalAccountID: externalID)
+        }
+        return succeeded
     }
 
     func stopAutomaticRefresh() {
@@ -396,7 +459,7 @@ final class RunwayStore: ObservableObject {
     /// Refreshes whichever account is currently signed in to Codex. Accounts are
     /// discovered by stable account ID and email, never by their plan tier.
     @discardableResult
-    func refreshActiveAccount(forceProfile: Bool = false, presentFailure: Bool = true) async -> Bool {
+    func refreshActiveAccount(forceProfile: Bool = false, presentFailure: Bool = true, collectAnalytics: Bool = true) async -> Bool {
         guard !loginActionsDisabled, !loginRecoveryPending else { return false }
         isRefreshing = true
         refreshError = nil
@@ -404,20 +467,26 @@ final class RunwayStore: ObservableObject {
 
         do {
             let response = try await readAccount()
-            guard response.rateLimits.rateLimits.primary.resetsAt != nil else {
+            guard response.identity.account?.type == "chatgpt", normalizedEmail(response.identity.account?.email) != nil else {
                 throw CodexAppServerError.invalidResponse
             }
             let index = resolveOrCreateAccount(for: response)
-            appendUsage(response, index: index)
-            activeAccountID = accounts[index].id
-            await refreshProfileIfNeeded(accountID: accounts[index].id, force: forceProfile)
-            if analyticsEnabled, let externalAccountID = accounts[index].externalAccountID {
-                let accountID = accounts[index].id
+            let account = accounts[index]
+            let accountID = account.id
+            activeAccountID = accountID
+            let refreshed = appendUsage(response, index: index)
+            if !refreshed && presentFailure { refreshError = CodexAppServerError.quotaWindowUnavailable.localizedDescription }
+            if let login = savedLogin(for: account), savedLoginsNeedingSignIn.contains(login.id) {
+                clearSavedLoginFailure(login)
+            }
+            await refreshProfileIfNeeded(accountID: accountID, force: forceProfile)
+            if collectAnalytics, analyticsEnabled,
+               let externalAccountID = accounts.first(where: { $0.id == accountID })?.externalAccountID {
                 Task { await self.refreshAnalytics(accountID: accountID, externalAccountID: externalAccountID) }
             }
             do { try synchronizeSavedLogin() }
             catch { setLoginMessage("Usage refreshed, but the saved login could not be updated. \(error.localizedDescription)", isError: true) }
-            return true
+            return refreshed
         } catch {
             activeAccountID = nil
             if presentFailure { refreshError = error.localizedDescription }
@@ -426,11 +495,19 @@ final class RunwayStore: ObservableObject {
     }
 
     func savedLogin(for account: CodexAccount) -> SavedLoginProfile? {
-        let matches = savedLogins.filter {
-            $0.email == normalizedEmail(account.email)
-                && (account.externalAccountID == nil || $0.accountID == account.externalAccountID)
-        }
+        let matches = savedLogins.filter { matches(account, login: $0) }
         return matches.count == 1 ? matches.first : nil
+    }
+
+    private func matches(_ account: CodexAccount, login: SavedLoginProfile) -> Bool {
+        normalizedEmail(account.email) == login.email
+            && (account.externalAccountID == nil || account.externalAccountID == login.accountID)
+    }
+
+    private func matches(_ response: ActiveCodexAccount, login: SavedLoginProfile) -> Bool {
+        response.identity.account?.type == "chatgpt"
+            && normalizedEmail(response.identity.account?.email) == login.email
+            && (response.rateLimits.accountId == nil || response.rateLimits.accountId == login.accountID)
     }
 
     func canRefreshUsage(for account: CodexAccount) -> Bool {
@@ -456,17 +533,13 @@ final class RunwayStore: ObservableObject {
             refreshingSavedAccountID = accountID
             defer { refreshingSavedAccountID = nil }
             let configuration = try await readLoginConfiguration()
-            let response = try await readSavedUsage(login.id, configuration)
-            guard response.identity.account?.type == "chatgpt",
-                  normalizedEmail(response.identity.account?.email) == login.email,
-                  response.rateLimits.accountId == nil || response.rateLimits.accountId == login.accountID,
-                  response.rateLimits.rateLimits.primary.resetsAt != nil,
+            let response = try await checkSavedSession(login.id) { try await readSavedUsage(login.id, configuration) }
+            guard matches(response, login: login),
                   let index = accounts.firstIndex(where: { $0.id == accountID }),
-                  normalizedEmail(accounts[index].email) == login.email,
-                  accounts[index].externalAccountID == nil || accounts[index].externalAccountID == login.accountID else {
+                  matches(accounts[index], login: login) else {
                 throw CodexAppServerError.invalidResponse
             }
-            appendUsage(response, index: index)
+            guard appendUsage(response, index: index) else { throw CodexAppServerError.quotaWindowUnavailable }
             reloadSavedLogins()
         } catch LoginSwitchError.alreadyCurrentLogin {
             // The identity became active between preflight and isolated setup.
@@ -478,14 +551,7 @@ final class RunwayStore: ObservableObject {
         }
     }
 
-    private func appendUsage(_ response: ActiveCodexAccount, index: Int) {
-        guard let reset = response.rateLimits.rateLimits.primary.resetsAt else { return }
-        var snapshot = UsageSnapshot(
-            capturedAt: now(),
-            usedPercent: response.rateLimits.rateLimits.primary.usedPercent,
-            resetAt: Date(timeIntervalSince1970: reset),
-            bankedResetCount: response.rateLimits.rateLimitResetCredits?.availableCount ?? 0
-        )
+    private func appendUsage(_ response: ActiveCodexAccount, index: Int) -> Bool {
         let planName = Self.displayPlanName(
             response.identity.account?.planType ?? response.rateLimits.rateLimits.planType
         )
@@ -502,8 +568,19 @@ final class RunwayStore: ObservableObject {
         if let balance = response.benefits.balance { accounts[index].creditBalance = balance }
         if let resets = response.benefits.resets { accounts[index].bankedResetDetails = resets }
         accounts[index].benefitsRefreshFailed = response.benefits.failed
+        guard let primary = response.rateLimits.rateLimits.primary, let reset = primary.resetsAt else {
+            save()
+            return false
+        }
+        savedUsageErrors[accounts[index].id] = nil
+        var snapshot = UsageSnapshot(
+            capturedAt: now(),
+            usedPercent: primary.usedPercent,
+            resetAt: Date(timeIntervalSince1970: reset),
+            bankedResetCount: response.rateLimits.rateLimitResetCredits?.availableCount ?? 0
+        )
         snapshot.capacityUnits = accounts[index].capacityUnits
-        snapshot.windowDurationMins = response.rateLimits.rateLimits.primary.windowDurationMins
+        snapshot.windowDurationMins = primary.windowDurationMins
         snapshot.secondaryUsedPercent = response.rateLimits.rateLimits.secondary?.usedPercent
         snapshot.secondaryResetAt = response.rateLimits.rateLimits.secondary?.resetsAt.map { Date(timeIntervalSince1970: $0) }
         accounts[index].snapshots.append(snapshot)
@@ -522,6 +599,7 @@ final class RunwayStore: ObservableObject {
             forecastRecordingError = error.localizedDescription
             NSLog("Codex Runway forecast recording failed: %@", error.localizedDescription)
         }
+        return true
     }
 
     /// A nil selection means every enabled account, matching both account pickers.
@@ -589,7 +667,9 @@ final class RunwayStore: ObservableObject {
             catch { update.errors.append("Saved login: \(error.localizedDescription)") }
         } else if let login {
             let configuration = try await readLoginConfiguration()
-            update = try await readSavedAnalytics(login.id, configuration, backfill, threads, now)
+            update = try await checkSavedSession(login.id) {
+                try await readSavedAnalytics(login.id, configuration, backfill, threads, now)
+            }
         } else { throw LoginSwitchError.missingSavedLogin }
         if let threadError { update.errors.append(threadError) }
         guard let index = accounts.firstIndex(where: {
@@ -626,7 +706,7 @@ final class RunwayStore: ObservableObject {
                 } else {
                     guard let login = savedLogin(for: account) else { throw CodexAppServerError.server("Save this account’s login in Settings before refreshing.") }
                     let configuration = try await readLoginConfiguration()
-                    response = try await readSavedProfile(login.id, configuration)
+                    response = try await checkSavedSession(login.id) { try await readSavedProfile(login.id, configuration) }
                 }
                 guard response.identity.account?.type == "chatgpt",
                       normalizedEmail(response.identity.account?.email) == normalizedEmail(account.email),

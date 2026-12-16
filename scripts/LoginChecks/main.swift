@@ -443,7 +443,7 @@ struct LoginChecks {
             try CodexAuthFile(home: home).replace(with: rotatedSecond, expecting: second, assertClosed: {})
             return usage("second@example.com", id: "account-two")
         }
-        try check(savedResponse.rateLimits.rateLimits.primary.usedPercent == 32 && (try read()) == previous)
+        try check(savedResponse.rateLimits.rateLimits.primary?.usedPercent == 32 && (try read()) == previous)
         precondition(fixture.open && fixture.checks == initialProcessChecks && !fm.fileExists(atPath: isolatedUsageHome!.path))
         try check(try vault.load(id: secondProfile.id).credentials == rotatedSecond)
         let newerSecond = try credentials("second@example.com", account: "account-two", rotation: 30)
@@ -643,34 +643,66 @@ struct LoginChecks {
         let usageServer = root.appendingPathComponent("synthetic-usage-server")
         let usageProgram = """
         #!/usr/bin/python3
-        import base64, json, os, sys
+        import json, os, sys
         home = os.environ['CODEX_HOME']
         assert home != '\(root.path)'
         assert 'cli_auth_credentials_store="file"' in sys.argv
-        identity_reads = 0
+        scenario = 'normal'
+        retried = False
+        attempts = 0
         for line in sys.stdin:
             request = json.loads(line)
             if 'id' not in request: continue
             method = request['method']
             if method == 'initialize': result = {}
             elif method == 'account/read':
-                identity_reads += 1
-                assert request['params']['refreshToken'] is (identity_reads == 1)
-                with open(os.path.join(home, 'auth.json'), 'wb') as f:
-                    f.write(base64.b64decode('\(newerSecond.base64EncodedString())'))
-                os.chmod(os.path.join(home, 'auth.json'), 0o600)
+                if request['params']['refreshToken']:
+                    assert attempts == 1 and not retried and scenario in ['recover', 'repeat', 'changed']
+                    retried = True
                 result = {'account': {'type': 'chatgpt', 'email': 'second@example.com', 'planType': 'pro'}}
-            elif method == 'account/rateLimits/read':
-                result = {'accountId': 'account-two', 'rateLimits': {'primary': {'usedPercent': 32, 'resetsAt': 1900000000, 'windowDurationMins': 10080}}}
+                if retried and scenario == 'changed': result['account']['email'] = 'other@example.com'
+            elif method in ['account/rateLimits/read', 'account/usage/read']:
+                attempts += 1
+                assert attempts <= 2 and (attempts == 1 or retried)
+                if scenario in ['revoked', 'revokedText', 'repeat'] or (scenario in ['recover', 'changed'] and not retried):
+                    message = '401 Unauthorized token_revoked' if scenario == 'revoked' else '401 Unauthorized'
+                    if scenario == 'revokedText': message = 'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.'
+                    print(json.dumps({'id': request['id'], 'error': {'message': message}}), flush=True)
+                    continue
+                if method == 'account/usage/read':
+                    assert request['params'] == {}
+                    result = {'summary': {'lifetimeTokens': 42}}
+                else:
+                    result = {'rateLimits': {'primary': {'usedPercent': 32, 'resetsAt': 1900000000, 'windowDurationMins': 10080}}}
             else: raise RuntimeError('Only usage and identity requests allowed')
             print(json.dumps({'id': request['id'], 'result': result}), flush=True)
         """
-        try Data(usageProgram.utf8).write(to: usageServer)
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: usageServer.path)
-        let transportUsage = try await switcher.readSavedUsage(id: secondProfile.id, configuration: config) { home, configuration in
-            try await client.readActiveAccount(executablePath: usageServer.path, home: home, configuration: configuration)
+        // No accountId in the synthetic quota response, so supplementary
+        // benefits requests never leave this fixture.
+        for scenario in ["normal", "recover", "repeat", "revoked", "revokedText", "changed"] {
+            let script = usageProgram.replacingOccurrences(of: "scenario = 'normal'", with: "scenario = '\(scenario)'")
+            try Data(script.utf8).write(to: usageServer)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: usageServer.path)
+            for profile in [false, true] {
+                do {
+                    if profile {
+                        let response = try await switcher.readSavedProfile(id: secondProfile.id, configuration: config) { home, configuration in
+                            try await client.readActiveProfile(executablePath: usageServer.path, home: home, configuration: configuration)
+                        }
+                        precondition(response.usage.summary.lifetimeTokens == 42)
+                    } else {
+                        let response = try await switcher.readSavedUsage(id: secondProfile.id, configuration: config) { home, configuration in
+                            try await client.readActiveAccount(executablePath: usageServer.path, home: home, configuration: configuration)
+                        }
+                        precondition(response.rateLimits.rateLimits.primary?.usedPercent == 32)
+                    }
+                    precondition(scenario == "normal" || scenario == "recover")
+                } catch CodexAppServerError.unauthorized where scenario == "repeat" {
+                } catch CodexAppServerError.authenticationExpired where scenario == "revoked" || scenario == "revokedText" {
+                } catch CodexAppServerError.invalidResponse where scenario == "changed" {}
+                try check((try read()) == previous)
+            }
         }
-        try check(transportUsage.rateLimits.accountId == "account-two" && (try read()) == previous)
 
         if ProcessInfo.processInfo.environment["RUNWAY_KEYCHAIN_CHECK"] == "1" {
             // Disposable service scope; never enumerate the real Codex home.
