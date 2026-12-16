@@ -61,6 +61,10 @@ enum HubSnapshot {
          "accountCount": store.accounts.count, "accountsTruncated": store.accounts.count > 128,
          "accounts": store.accounts.prefix(128).map { account -> [String: Any] in
             let snapshot = account.latestSnapshot
+            let login = store.savedLogin(for: account)
+            let needsSignIn = login.map { store.savedLoginsNeedingSignIn.contains($0.id) } ?? false
+            let refreshError = needsSignIn ? LoginSwitchError.savedSessionExpired.localizedDescription
+                : store.savedUsageErrors[account.id].map { _ in "Usage refresh failed. Last successful reading retained; see native Runway for details." }
             return ["id": account.id.uuidString, "name": safe(account.name), "email": safe(account.displayEmail),
                     "plan": safe(account.planName), "enabled": account.isEnabled,
                     "current": account.id == store.activeAccountID,
@@ -72,18 +76,23 @@ enum HubSnapshot {
                     "bankedResets": optional(snapshot?.bankedResetCount),
                     "benefits": benefits(account, now: now),
                     "secondaryUsedPercent": optional(snapshot?.secondaryUsedPercent), "secondaryResetAt": date(snapshot?.secondaryResetAt),
-                    "savedLoginID": optional(store.savedLogin(for: account)?.id),
+                    "savedLoginID": optional(login?.id), "needsSignIn": needsSignIn,
                     "canRefresh": account.id == store.activeAccountID ? !store.loginActionsDisabled && !store.loginRecoveryPending : store.canRefreshUsage(for: account),
                     "refreshReason": store.savedLogin(for: account) == nil && account.id != store.activeAccountID ? "Save this account’s login in Settings first." : "Refreshes are serialized with native account operations.",
                     "refreshing": store.refreshingSavedAccountID == account.id || (account.id == store.activeAccountID && store.isRefreshing),
-                    "refreshError": store.savedUsageErrors[account.id] == nil ? NSNull() : "Usage refresh failed. Last successful reading retained; see native Runway for details."]
+                    "refreshError": optional(refreshError)]
          },
          "preferences": ["range": store.displayPreferences.range.rawValue, "mode": store.displayPreferences.mode.rawValue, "percent": store.displayPreferences.showsPercent],
-         "savedLogins": store.savedLogins.prefix(128).map { ["id": $0.id, "email": safe($0.email), "savedAt": $0.savedAt.timeIntervalSince1970] as [String: Any] },
+         "savedLogins": store.savedLogins.prefix(128).map {
+             ["id": $0.id, "email": safe($0.email), "savedAt": $0.savedAt.timeIntervalSince1970,
+              "needsSignIn": store.savedLoginsNeedingSignIn.contains($0.id)] as [String: Any]
+         },
          "status": ["busy": store.loginActionsDisabled, "refreshing": store.isRefreshing,
                     "profileRefreshing": store.isRefreshingProfile, "analyticsRefreshing": store.isRefreshingAnalytics,
                     "loginBusy": store.isManagingLogin, "recoveryPending": store.loginRecoveryPending, "canCancel": store.loginCanCancel,
-                    "loginMessage": store.loginStatusIsError ? "Account operation needs attention. Open native Runway for details." : optional(store.loginStatusMessage),
+                    "loginMessage": store.loginStatusIsError
+                        ? store.loginActionHelp ?? "Account operation needs attention. Open native Runway for details."
+                        : optional(store.loginStatusMessage),
                     "loginError": store.loginStatusIsError,
                     "usageError": store.refreshError == nil ? NSNull() : "Usage refresh failed; saved data retained.",
                     "profileError": store.profileRefreshError == nil ? NSNull() : "History refresh failed; saved data retained.",

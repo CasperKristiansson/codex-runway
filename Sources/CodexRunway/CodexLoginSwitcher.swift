@@ -119,6 +119,7 @@ final class CodexLoginSwitcher {
             }
             // The lock covers other Runway instances; reject external vault updates too.
             guard try vault.load(id: id).credentials == login.credentials else { throw LoginSwitchError.credentialsChanged }
+            guard latest != login.credentials else { return }
             try vault.save(SavedCodexLogin(profile: updated.profile(home: authFile.home, now: now()), credentials: latest))
         }
 

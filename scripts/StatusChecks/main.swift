@@ -2,7 +2,8 @@ import Foundation
 
 @MainActor
 private final class EmptyLoginStore: SavedLoginStore {
-    func profiles() throws -> [SavedLoginProfile] { [] }
+    var saved: [SavedLoginProfile] = []
+    func profiles() throws -> [SavedLoginProfile] { saved }
     func save(_ login: SavedCodexLogin) throws {}
     func load(id: String) throws -> SavedCodexLogin { throw LoginSwitchError.missingSavedLogin }
     func remove(id: String) throws {}
@@ -24,6 +25,8 @@ private final class RefreshFixture {
     var planType: String? = "pro"
     var limitPlanType = "pro"
     var shouldFail = false
+    var savedFailure: CodexAppServerError?
+    var omitQuotaWindow = false
     var profileCalls = 0
     var profileShouldFail = false
     var profileEmail: String?
@@ -47,9 +50,11 @@ struct StatusChecks {
         let suite = "codex-runway.checks.\(UUID().uuidString)"
         let responseData = Data(#"{"rateLimits":{"primary":{"usedPercent":20,"resetsAt":1800000000,"windowDurationMins":10080},"secondary":{"usedPercent":5,"resetsAt":null}}}"#.utf8)
         let decodedResponse = try JSONDecoder().decode(RateLimitsReadResponse.self, from: responseData)
-        precondition(decodedResponse.rateLimits.primary.windowDurationMins == 10080)
+        precondition(decodedResponse.rateLimits.primary?.windowDurationMins == 10080)
         precondition(decodedResponse.rateLimits.secondary?.usedPercent == 5)
         precondition(decodedResponse.rateLimits.secondary?.resetsAt == nil)
+        let missingWindow = try JSONDecoder().decode(RateLimitsReadResponse.self, from: Data(#"{"rateLimits":{"primary":null}}"#.utf8))
+        precondition(missingWindow.rateLimits.primary == nil)
         let balanceData = Data(#"{"credits":{"balance":"12345.6789000000","unlimited":false}}"#.utf8)
         let balance = try AccountBenefitsClient.balance(from: balanceData, now: now)
         precondition(balance.balance == "12345.6789000000" && balance.fetchedAt == now)
@@ -117,7 +122,7 @@ struct StatusChecks {
             return ActiveCodexAccount(
                 identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: fixture.email, planType: fixture.planType)),
                 rateLimits: RateLimitsReadResponse(accountId: fixture.email, rateLimits: RateLimitSnapshot(
-                    primary: LimitWindow(usedPercent: 42, resetsAt: Date.now.addingTimeInterval(3600).timeIntervalSince1970),
+                    primary: fixture.omitQuotaWindow ? nil : LimitWindow(usedPercent: 42, resetsAt: Date.now.addingTimeInterval(3600).timeIntervalSince1970),
                     planType: fixture.limitPlanType
                 ), rateLimitResetCredits: ResetCredits(availableCount: 2)), benefits: fixture.benefits
             )
@@ -200,6 +205,13 @@ struct StatusChecks {
         fixture.shouldFail = false
         await store.refreshActiveAccount()
         precondition(store.refreshError == nil && store.activeAccountID == store.accounts[1].id)
+        let previousQuota = store.accounts[1].latestSnapshot
+        fixture.omitQuotaWindow = true
+        let refreshedWithoutWindow = await store.refreshActiveAccount(forceProfile: true)
+        precondition(!refreshedWithoutWindow && store.activeAccountID == store.accounts[1].id)
+        precondition(store.accounts[1].latestSnapshot == previousQuota && store.profileRefreshError == nil)
+        precondition(store.refreshError == CodexAppServerError.quotaWindowUnavailable.localizedDescription)
+        fixture.omitQuotaWindow = false
         fixture.shouldFail = true
         let quietRefreshSucceeded = await store.refreshActiveAccount(presentFailure: false)
         precondition(!quietRefreshSucceeded && store.refreshError == nil,
@@ -241,6 +253,60 @@ struct StatusChecks {
         precondition(store.dashboardAccounts.map(\.id) == settingsOrder, "Reactivation preserves order")
         for account in store.accounts { store.setAccountEnabled(id: account.id, enabled: false) }
         precondition(store.dashboardAccounts.isEmpty && store.accounts.count == 2)
+        // Background history uses enabled saved sessions on the existing timer,
+        // without switching credentials or fetching their profile/Analytics.
+        let bgRoot = FileManager.default.temporaryDirectory.appendingPathComponent("runway-background-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: bgRoot) }
+        try FileManager.default.createDirectory(at: bgRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bgRoot.appendingPathComponent("auth-home"), withIntermediateDirectories: true)
+        let bgDefaults = UserDefaults(suiteName: suite + ".background")!
+        defer { bgDefaults.removePersistentDomain(forName: suite + ".background") }
+        var reserve = CodexAccount(name: "Reserve", email: "reserve@example.com", planName: "Pro 20×", externalAccountID: "reserve-id")
+        reserve.snapshots = [UsageSnapshot(capturedAt: fixture.time.addingTimeInterval(-3600), usedPercent: 10, resetAt: fixture.time.addingTimeInterval(86400))]
+        var disabled = reserve; disabled = CodexAccount(name: "Disabled", email: "disabled@example.com", planName: "Pro 20×", externalAccountID: "disabled-id", isEnabled: false)
+        bgDefaults.set(try JSONEncoder().encode([reserve, disabled]), forKey: "codex-runway.accounts.v1")
+        let bgVault = EmptyLoginStore()
+        bgVault.saved = [SavedLoginProfile(id: "reserve-login", email: reserve.email, accountID: "reserve-id", savedAt: fixture.time),
+            SavedLoginProfile(id: "disabled-login", email: disabled.email, accountID: "disabled-id", savedAt: fixture.time)]
+        var savedReads: [String] = []
+        let bgStore = RunwayStore(defaults: bgDefaults,
+            forecastJournal: ForecastJournal(directory: bgRoot.appendingPathComponent("Forecasts")), analyticsEnabled: false,
+            loginSwitcher: CodexLoginSwitcher(home: bgRoot.appendingPathComponent("auth-home"), vault: bgVault, recovery: EmptyRecoveryStore()),
+            readLoginConfiguration: { CodexLoginConfiguration(storage: "file") }, readSavedUsage: { id, _ in
+                savedReads.append(id)
+                if let savedFailure = fixture.savedFailure { throw savedFailure }
+                return ActiveCodexAccount(identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: reserve.email, planType: "pro")),
+                    rateLimits: RateLimitsReadResponse(accountId: "reserve-id", rateLimits: RateLimitSnapshot(primary: LimitWindow(usedPercent: 10, resetsAt: fixture.time.addingTimeInterval(86400).timeIntervalSince1970), planType: "pro"), rateLimitResetCredits: ResetCredits(availableCount: 0)),
+                    benefits: AccountBenefitsUpdate(balance: CreditBalanceSnapshot(balance: "250", unlimited: false, fetchedAt: fixture.time)))
+            }, synchronizeSavedLogin: {}, now: { fixture.time }, readProfile: {
+                ActiveAccountProfile(identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: "current@example.com", planType: "pro")), usage: ProfileUsageResponse(summary: ProfileSummary(), dailyUsageBuckets: []))
+            }, readAccount: {
+                ActiveCodexAccount(identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: "current@example.com", planType: "pro")),
+                    rateLimits: RateLimitsReadResponse(accountId: "current-id", rateLimits: RateLimitSnapshot(primary: LimitWindow(usedPercent: 10, resetsAt: fixture.time.addingTimeInterval(86400).timeIntervalSince1970), planType: "pro"), rateLimitResetCredits: ResetCredits(availableCount: 0)),
+                    benefits: AccountBenefitsUpdate(balance: CreditBalanceSnapshot(balance: "500", unlimited: false, fetchedAt: fixture.time)))
+            })
+        bgStore.reloadSavedLogins()
+        bgStore.startAutomaticRefresh(interval: 0.08)
+        try await Task.sleep(for: .milliseconds(350))
+        bgStore.stopAutomaticRefresh()
+        precondition(savedReads == ["reserve-login"], "Enabled saved accounts refresh once when due; disabled/recent accounts are skipped")
+        precondition(bgStore.accounts.first { $0.id == bgStore.activeAccountID }?.email == "current@example.com", "Background saved reads preserve the active identity")
+        let savedReserve = bgStore.accounts.first { $0.id == reserve.id }
+        fixture.savedFailure = .unauthorized
+        await bgStore.refreshUsage(accountID: reserve.id)
+        precondition(bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id] != nil)
+        fixture.savedFailure = .authenticationExpired
+        await bgStore.refreshUsage(accountID: reserve.id)
+        precondition(bgStore.savedLoginsNeedingSignIn == ["reserve-login"])
+        fixture.time = fixture.time.addingTimeInterval(1800)
+        bgStore.startAutomaticRefresh(interval: 0.08)
+        try await Task.sleep(for: .milliseconds(350))
+        bgStore.stopAutomaticRefresh()
+        precondition(savedReads.count == 3 && bgStore.accounts.first { $0.id == reserve.id } == savedReserve)
+        fixture.savedFailure = nil
+        await bgStore.refreshUsage(accountID: reserve.id)
+        precondition(savedReads.count == 4 && bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id] == nil)
+        precondition(!FileManager.default.fileExists(atPath: bgRoot.appendingPathComponent("auth-home/auth.json").path), "Background collection must not replace active credentials")
         print("Status and automatic refresh checks passed")
     }
 }
