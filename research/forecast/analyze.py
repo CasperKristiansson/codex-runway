@@ -56,7 +56,10 @@ def continues_unused_window(old,new):
 def quota_intervals(accounts):
     valid=[]; audit=[]
     for i,acc in enumerate(accounts):
-        weight=4 if '20' in acc['planName'] else 1
+        plan = acc.get('planName', '').lower().replace('×', 'x')
+        weight = acc.get('capacityUnits')
+        if weight is None:
+            weight = 10 if any(k in plan for k in ('50x', '25x', 'promax', 'pro max')) else 4 if '20x' in plan else 1
         ss=sorted(acc['snapshots'], key=lambda s:s['capturedAt'])
         counts=collections.Counter(); totals=collections.Counter()
         for old,new in zip(ss,ss[1:]):
@@ -75,7 +78,7 @@ def quota_intervals(accounts):
             valid.append((a,b,amount,i));totals['observed_units']+=amount
             if b-a>2*HOUR:totals['units_in_gaps_over_2h']+=amount
         prof=acc.get('profile') or {}; days=prof.get('dailyUsageBuckets',[])
-        audit.append({'account':i+1,'plan':acc['planName'],'enabled':acc.get('isEnabled',True),
+        audit.append({'account':i+1,'plan':acc.get('planName'),'enabled':acc.get('isEnabled',True),
                       'snapshots':len(ss),'first':iso(ss[0]['capturedAt']+EPOCH),'last':iso(ss[-1]['capturedAt']+EPOCH),
                       'intervals':dict(counts),**totals,'profile_days':len(days),
                       'profile_first':min((d['startDate'] for d in days),default=None),

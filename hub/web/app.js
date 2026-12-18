@@ -133,7 +133,7 @@ function overview(){
  const report=data.overview,p=data.preferences,summary=panel();summary.classList.add('summary-panel');
  summary.append(metrics([
   ['Combined capacity',unit(report.remaining),`of ${unit(report.total)} · Pro 20× = 100%`],
-  ['Daily pace',known(report.ratePerDay)?`${unit(report.ratePerDay)} / day`:'—',known(report.averageHistoryHours)?`Based on ${number(report.averageHistoryHours/24,1)} days of observations`:'Not enough observed history'],
+  [report.usesRecentPace?'Recent pace':'Daily pace',known(report.ratePerDay)?`${unit(report.ratePerDay)} / day`:'—',report.usesRecentPace?'Recent days carry more weight':known(report.averageHistoryHours)?`Based on ${number(report.averageHistoryHours/24,1)} days of observations`:'Not enough observed history'],
   ['Forecast',report.issue?'Unavailable':report.exhaustedAt?'Projected shortfall':report.prediction.length?'Projected runway':'Learning',report.exhaustedAt?`Exhaustion ${stamp(report.exhaustedAt)}`:report.usesTimeOfDay?'Follows observed time-of-day usage':'Steady pace while learning']
  ]));root.append(summary);
  const capacity=panel(),head=el('div','panel-head');head.append(el('h3','','Capacity over time'),segmented('Capacity view',[['graph','Graph'],['table','Table']],p.mode,v=>displayPreference({mode:v}),native&&mutationsDisabled()));capacity.append(head);

@@ -44,9 +44,7 @@ private struct CapacityGraphContent: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .help(report.usesTimeOfDay
-                            ? "Forecast follows your observed time-of-day pattern. The daily average is unchanged; saved balances and reset assumptions still apply."
-                            : "Forecast uses a steady average while learning your time-of-day pattern.")
+                        .help(paceHelp(report))
                 }
                 HStack(spacing: 6) {
                     Text("View")
@@ -258,10 +256,22 @@ private struct CapacityGraphContent: View {
         }
     }
 
+    private func paceHelp(_ report: CapacityReport) -> String {
+        guard let demand = report.demand, demand.recentWeight > 0 else {
+            return "Uses the calendar average until enough recent readings are available."
+        }
+        let base = "Recent days carry more weight. Sparse readings shift the estimate toward the longer average."
+        guard demand.opening != nil else { return base }
+        let change = Int(((demand.openingMultiplier - 1) * 100).rounded())
+        guard change != 0 else { return base }
+        return base + " The last two hours adjust the next three hours by \(change > 0 ? "+" : "")\(change)%."
+    }
+
     private func averageLabel(_ report: CapacityReport) -> String {
         let hours = report.averageHistoryHours ?? 0
         let history = hours >= 719 ? "30d" : hours >= 24 ? String(format: "%.1fd", hours / 24) : String(format: "%.0fh", hours)
-        return "\(history) avg" + (report.usesTimeOfDay ? " · daily pattern" : "")
+        let label = (report.demand?.recentWeight ?? 0) > 0 ? "Recent pace" : "\(history) avg"
+        return label + (report.usesTimeOfDay ? " · daily pattern" : "")
     }
 
     private func exhaustionWarning(_ exhaustion: Date, projection: CapacitySimulation, showsPercent: Bool) -> String {

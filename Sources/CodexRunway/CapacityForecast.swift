@@ -270,26 +270,24 @@ enum CapacityForecast {
                 return result
             }
         }
-        // Keep the tested shared-calendar level. The learned curve changes when
-        // demand arrives, conserving the total over an ordinary 24-hour day.
         let sharedHours = now.timeIntervalSince(sharedStart) / 3_600
         let rate = totalConsumed / sharedHours
-        result.averageHistoryHours = sharedHours
-        result.ratePerHour = rate
         let factors = CapacityDemand.learnHourlyFactors(observations, calendar: calendar)
-        let demand = CapacityDemand(ratePerHour: rate, hourlyFactors: factors, calendar: calendar)
+        let baseline = CapacityDemand(ratePerHour: rate, hourlyFactors: factors, calendar: calendar)
+        let demand = baseline.adapting(to: observations, since: sharedStart, now: now)
+        result.averageHistoryHours = sharedHours
+        result.ratePerHour = demand.ratePerHour
         result.demand = demand
         result.usesTimeOfDay = factors != nil
+        // Preserve the original models for like-for-like prospective comparisons.
+        result.shadowDemands["clock-v1"] = baseline
         result.shadowDemands["calendar-v1"] = CapacityDemand(ratePerHour: rate, calendar: calendar)
-        // Recent pace stays in shadow until prospective quota evidence supports
-        // changing the daily total. Do not infer quota cost from token counts.
         let recentStart = max(sharedStart, now.addingTimeInterval(-72 * 3_600))
         let recentRate = observations.reduce(0) { $0 + $1.units(from: recentStart, to: now) }
             / (now.timeIntervalSince(recentStart) / 3_600)
         result.shadowDemands["clock-recent-v1"] = CapacityDemand(ratePerHour: (rate + recentRate) / 2,
             hourlyFactors: factors, calendar: calendar)
-        let projection = simulate(accounts: accounts, snapshots: latest, ratePerHour: rate, now: now,
-            hourlyFactors: factors, calendar: calendar)
+        let projection = simulate(accounts: accounts, snapshots: latest, demand: demand, now: now)
         result.projection = projection
         result.resets.removeAll { !$0.hasEstimate }
         result.resets += projection.resets
@@ -298,11 +296,15 @@ enum CapacityForecast {
 
     static func simulate(accounts: [CodexAccount], snapshots: [UsageSnapshot], ratePerHour: Double, now: Date,
                          hourlyFactors: [Double]? = nil, calendar: Calendar = .current) -> CapacitySimulation {
+        simulate(accounts: accounts, snapshots: snapshots,
+            demand: CapacityDemand(ratePerHour: ratePerHour, hourlyFactors: hourlyFactors, calendar: calendar), now: now)
+    }
+
+    static func simulate(accounts: [CodexAccount], snapshots: [UsageSnapshot], demand: CapacityDemand, now: Date) -> CapacitySimulation {
         var balances = zip(accounts, snapshots).map { $0.0.capacityUnits! * $0.1.remainingPercent(at: now) / 100 }
         var pending = accounts.indices.filter { snapshots[$0].nextReset(at: now) != nil }
             .sorted { snapshots[$0].resetAt < snapshots[$1].resetAt }
         let horizon = pending.last.map { snapshots[$0].resetAt } ?? now.addingTimeInterval(2 * day)
-        let demand = CapacityDemand(ratePerHour: ratePerHour, hourlyFactors: hourlyFactors, calendar: calendar)
         var result = CapacitySimulation()
         var date = now
         result.minimum = balances.reduce(0, +)

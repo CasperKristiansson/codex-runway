@@ -638,7 +638,7 @@ final class RunwayStore: ObservableObject {
         }
         save()
         do {
-            try forecastJournal.record(accounts: accounts, now: snapshot.capturedAt)
+            try forecastJournal.record(accounts: accounts, now: snapshot.capturedAt, analytics: analyticsByAccount)
             forecastRecordingError = nil
         } catch {
             // A diagnostic write failure must not discard a successful quota

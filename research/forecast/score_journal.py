@@ -34,7 +34,7 @@ def score(records, accounts, as_of):
             # retention no longer contains it. Snapshot IDs prevent duplicates.
             snapshots = {s['id']: s for s in by_id[state['id']]['snapshots']}
             snapshots[state['snapshot']['id']] = state['snapshot']
-            scoped.append({'planName': 'Pro 20×' if state['capacityUnits'] == 4 else 'Pro 5×',
+            scoped.append({'capacityUnits': state['capacityUnits'],
                            'snapshots': sorted((s for s in snapshots.values() if s['capturedAt']+EPOCH <= as_of),
                                                key=lambda s:s['capturedAt'])})
         intervals, _ = quota_intervals(scoped)
@@ -60,7 +60,17 @@ def score(records, accounts, as_of):
         scores[f'{model}/{h}h'] = {
             'all_origins': metrics([(a,p) for _,a,p in values]),
             'disjoint_targets': metrics(independent)}
-    return {'scores_units': scores, 'skipped':dict(skipped),
+    # A model-mix candidate is optional. Only compare with the displayed
+    # adaptive forecast on identical origin / horizon pairs.
+    paired = {}
+    for model, h in sorted(rows):
+        if model != 'model-mix-v1':
+            continue
+        baseline = {t: p for t, _, p in rows.get(('adaptive-v1', h), [])}
+        common = [(y, baseline[t], p) for t, y, p in rows[model, h] if t in baseline]
+        paired[f'{h}h'] = {'adaptive': metrics([(y, b) for y, b, _ in common]),
+                           'model_mix': metrics([(y, p) for y, _, p in common])}
+    return {'scores_units': scores, 'paired_model_mix': paired, 'skipped':dict(skipped),
             'limitations': 'Observed consumption only; >=80% union coverage is not complete account coverage. Reset gaps and unmet demand are unmeasured. This does not score exhaustion-warning accuracy.'}
 
 

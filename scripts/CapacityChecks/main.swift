@@ -402,6 +402,106 @@ struct CapacityChecks {
                 precondition(parts.filter { stockholm.component(.hour, from: $0.start) == 2 }.count == 2)
             }
         }
+        do {
+            // Four full days at 1, 1, 3 and 3 units. Each two-day pair has
+            // twice the weight of the previous pair, giving (1 + 6) / 3.
+            var history: [CapacityConsumption] = []
+            for hour in 0..<96 {
+                let time = midnight.addingTimeInterval(Double(hour - 96) * 3600)
+                let dailyUnits: Double = hour < 48 ? 1 : 3
+                history.append(CapacityConsumption(accountIndex: 0, start: time,
+                    end: time.addingTimeInterval(3600), units: dailyUnits / 24))
+            }
+            let base = CapacityDemand(ratePerHour: 2.0 / 24, calendar: utc)
+            let adaptive = base.adapting(to: history, since: history[0].start, now: midnight)
+            close(adaptive.ratePerHour * 24, 7.0 / 3)
+            close(adaptive.recentWeight, 1)
+            close(adaptive.openingMultiplier, 8.0 / 7)
+            let thirdHour = midnight.addingTimeInterval(10800)
+            close(adaptive.units(from: midnight, to: thirdHour), 1.0 / 3)
+            close(adaptive.units(from: thirdHour, to: thirdHour.addingTimeInterval(86400)), 7.0 / 3)
+            let future = CapacityConsumption(accountIndex: 0, start: midnight.addingTimeInterval(-60),
+                end: midnight.addingTimeInterval(60), units: 90)
+            let noLeak = base.adapting(to: history + [future], since: history[0].start, now: midnight)
+            close(noLeak.ratePerHour, adaptive.ratePerHour)
+            close(noLeak.openingMultiplier, adaptive.openingMultiplier)
+            let sparse = Array(history.suffix(16))
+            let fallback = base.adapting(to: sparse + sparse, since: history[0].start, now: midnight)
+            close(fallback.ratePerHour, base.ratePerHour)
+            precondition(fallback.opening == nil, "Duplicate exposure cannot establish coverage")
+            let gap = base.adapting(to: Array(history.dropLast(2)), since: history[0].start, now: midnight)
+            precondition(gap.opening == nil, "Missing readings are not a quiet session")
+            let quiet = history.map { reading in
+                CapacityConsumption(accountIndex: 0, start: reading.start, end: reading.end,
+                    units: reading.end > midnight.addingTimeInterval(-7200) ? 0 : reading.units)
+            }
+            close(base.adapting(to: quiet, since: history[0].start, now: midnight).openingMultiplier, 0.5)
+            let burst = CapacityConsumption(accountIndex: 1, start: midnight.addingTimeInterval(-3600), end: midnight, units: 5)
+            let accelerated = base.adapting(to: history + [burst], since: history[0].start, now: midnight)
+            close(accelerated.openingMultiplier, 2)
+            // The temporary adjustment ends at three hours even across a reset.
+            let first = UsageSnapshot(capturedAt: midnight, usedPercent: 0, resetAt: midnight.addingTimeInterval(3600))
+            let second = UsageSnapshot(capturedAt: midnight, usedPercent: 0, resetAt: midnight.addingTimeInterval(14400))
+            let sim = CapacityForecast.simulate(accounts: [shapedAccount, shapedAccount], snapshots: [first, second],
+                demand: accelerated, now: midnight)
+            close(sim.resets.last!.before, 8 - 5 * accelerated.ratePerHour)
+
+            var modelAccount = shapedAccount
+            modelAccount.externalAccountID = "fixture"
+            modelAccount.snapshots = []
+            var archive = AnalyticsArchive(accountID: "fixture")
+            archive.usageFetchedAt = midnight
+            archive.messagesFetchedAt = midnight
+            for offset in 1...8 {
+                let time = midnight.addingTimeInterval(-Double(offset) * 86400)
+                let key = ProfileCalendar.key(time)
+                let model = offset <= 3 ? "Heavy" : "Light"
+                var sample = UsageSnapshot(capturedAt: time, usedPercent: 0, resetAt: midnight)
+                sample.capacityUnits = 4
+                modelAccount.snapshots.append(sample)
+                let draw = AnalyticsUsageModel(model: model, speed: "standard", credits: offset <= 3 ? 10 : 1)
+                archive.usage.append(AnalyticsUsageDay(date: key, attribution: [], models: [draw], productSurfaceUsageValues: [:]))
+                archive.messages.append(AnalyticsMessageDay(date: key, totals: nil,
+                    models: [AnalyticsMessageModel(model: model, turns: 100, credits: nil)], clients: []))
+            }
+            func modelScale() -> Double? {
+                ForecastJournal.modelMixScale(accounts: [modelAccount], analytics: [modelAccount.id: archive], now: midnight)
+            }
+            close(modelScale()!, 1.25)
+            // Exercise the same path as a quota refresh. The displayed series
+            // and its journal entry must agree even with a model-mix challenger.
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let recentStart = midnight.addingTimeInterval(-72 * 3600)
+            modelAccount.snapshots.removeAll { $0.capturedAt >= recentStart }
+            for hour in 0...72 {
+                let time = recentStart.addingTimeInterval(Double(hour) * 3600)
+                let usage = Double(hour) * 0.5 + (hour == 72 ? 5.0 : 0.0)
+                var sample = UsageSnapshot(capturedAt: time, usedPercent: usage, resetAt: midnight.addingTimeInterval(86400))
+                sample.capacityUnits = 4
+                modelAccount.snapshots.append(sample)
+            }
+            let report = CapacityForecast.report(accounts: [modelAccount], now: midnight, calendar: utc)
+            let saved = try ForecastJournal(directory: temp).record(accounts: [modelAccount], now: midnight,
+                calendar: utc, analytics: [modelAccount.id: archive])
+            precondition(saved && report.demand!.recentWeight == 1)
+            let url = try FileManager.default.contentsOfDirectory(at: temp, includingPropertiesForKeys: nil).first!
+            let entry = try JSONDecoder().decode(ForecastJournal.Record.self, from: Data(contentsOf: url))
+            let shown = entry.candidates.first { $0.model == "adaptive-v1" }!
+            let challenger = entry.candidates.first { $0.model == "model-mix-v1" }!
+            close(shown.ratePerHour, report.ratePerHour!)
+            close(shown.openingMultiplier!, 2)
+            close(shown.predictions[0].units, report.demand!.units(from: midnight, to: thirdHour))
+            close(challenger.predictions[0].units, shown.predictions[0].units * 1.25)
+            close(shown.resetBalances[0].before, report.projection!.resets[0].before)
+            archive.usage.removeFirst()
+            close(modelScale()!, 1.25) // Yesterday is still provisional.
+            archive.messagesFetchedAt = midnight.addingTimeInterval(-10 * 86400)
+            precondition(modelScale() == nil, "Do not infer model costs from stale data")
+            archive.messagesFetchedAt = midnight
+            archive.accountID = "other"
+            precondition(modelScale() == nil)
+        }
         let journalDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("runway-forecast-check-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: journalDirectory) }
         let journal = ForecastJournal(directory: journalDirectory)
@@ -412,7 +512,7 @@ struct CapacityChecks {
         let decoded = try JSONDecoder().decode(ForecastJournal.Record.self, from: originalRecord)
         precondition(decoded.schemaVersion == 1 && decoded.origin == now)
         precondition(decoded.accounts[0].snapshot == tracked.latestSnapshot!)
-        precondition(Set(decoded.candidates.map(\.model)) == ["calendar-v1", "clock-v1", "clock-recent-v1"])
+        precondition(Set(decoded.candidates.map(\.model)) == ["calendar-v1", "clock-v1", "clock-recent-v1", "adaptive-v1"])
         precondition(decoded.candidates.allSatisfy { $0.predictions.map(\.horizonHours) == [3, 6, 12, 24, 48] })
         precondition(!String(data: originalRecord, encoding: .utf8)!.contains(tracked.name))
         let repeated = try journal.record(accounts: [tracked], now: now.addingTimeInterval(1), calendar: utc)

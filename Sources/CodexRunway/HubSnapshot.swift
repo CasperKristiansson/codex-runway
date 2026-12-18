@@ -42,6 +42,8 @@ enum HubSnapshot {
             start: tableEnd.addingTimeInterval(-(range.lookback ?? 2 * CapacityForecast.day)), end: tableEnd, duration: range.tableInterval)
         return ["total": report.total, "remaining": report.hasBalance ? report.remaining as Any : NSNull(),
             "ratePerDay": optional(report.ratePerHour.map { $0 * 24 }), "averageHistoryHours": optional(report.averageHistoryHours),
+            "usesRecentPace": (report.demand?.recentWeight ?? 0) > 0,
+            "openingMultiplier": optional(report.demand.flatMap { $0.opening == nil ? nil : $0.openingMultiplier }),
             "usesTimeOfDay": report.usesTimeOfDay, "issue": optional(report.issue), "notes": report.notes,
             "stale": report.hasStaleReadings, "assumedResets": report.hasAssumedResets,
             "start": start.timeIntervalSince1970, "end": end.timeIntervalSince1970,

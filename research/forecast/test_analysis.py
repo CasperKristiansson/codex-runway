@@ -81,6 +81,21 @@ class JournalScoringChecks(unittest.TestCase):
         self.assertEqual(pending['scores_units'],{})
         self.assertEqual(pending['skipped']['pending_candidate_targets'],1)
 
+    def test_model_mix_is_paired_and_legacy_readings_use_origin_weight(self):
+        record, accounts = self.fixture()
+        for row in accounts[0]['snapshots']:
+            del row['capacityUnits']
+        record['accounts'][0]['capacityUnits'] = 10
+        candidate = record['candidates'][0]
+        candidate['model'] = 'adaptive-v1'
+        other = dict(record, origin=record['origin']+HOUR)
+        record['candidates'] = [candidate, dict(candidate, model='model-mix-v1')]
+        result = score([record, other], accounts, EPOCH + 10000 + 4*HOUR)
+        self.assertEqual(result['scores_units']['adaptive-v1/3h']['all_origins']['n'], 2)
+        pair = result['paired_model_mix']['3h']
+        self.assertEqual(pair['adaptive']['n'], 1)
+        self.assertAlmostEqual(pair['model_mix']['mean_actual'], 3)
+
     def test_missing_account_and_long_gap_are_not_zero(self):
         record,accounts=self.fixture()
         self.assertEqual(score([record],[],EPOCH+100000)['scores_units'],{})

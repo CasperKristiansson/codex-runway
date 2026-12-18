@@ -178,7 +178,9 @@ struct BridgeChecks {
         let report = CapacityForecast.report(accounts: store.accounts, now: time)
         let overview = snapshot["overview"] as! [String: Any]
         try check(abs((overview["remaining"] as! Double) - report.remaining) < 0.0001)
-        try check((overview["ratePerDay"] as! Double) - report.ratePerHour! * 24 < 0.00001)
+        try check(abs((overview["ratePerDay"] as! Double) - report.ratePerHour! * 24) < 0.00001)
+        try check(overview["usesRecentPace"] as? Bool == true)
+        try check(abs((overview["openingMultiplier"] as! Double) - report.demand!.openingMultiplier) < 0.00001)
         let history = snapshot["history"] as! [String: Any]
         try check((history["stats"] as! [String: String])["Lifetime tokens"] == ProfileFormat.tokens(AccountProfile.combined(store.accounts.compactMap(\.profile), now: time)?.summary.lifetimeTokens))
         for _ in 0..<10 { _ = try reply(wire("snapshot", ["section": "analytics"])) }
