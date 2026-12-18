@@ -25,9 +25,9 @@ private struct CapacityGraphContent: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let report = CapacityForecast.report(accounts: store.accounts, now: context.date)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: expanded ? 8 : 5) {
                 HStack {
-                    Text("Combined runway").font(.subheadline.weight(.semibold))
+                    Text("Combined runway").font(expanded ? .subheadline.weight(.semibold) : .system(size: 13, weight: .semibold))
                     Spacer()
                     if report.hasBalance {
                         Text(balanceLabel(report))
@@ -103,7 +103,8 @@ private struct CapacityGraphContent: View {
                     .frame(height: displayHeight, alignment: .top)
                 }
             }
-            .padding(10)
+            .padding(.horizontal, expanded ? 10 : 5)
+            .padding(.vertical, expanded ? 10 : 6)
             .background(.white.opacity(0.5), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
@@ -204,7 +205,7 @@ private struct CapacityGraphContent: View {
 
     private func upcomingResetRow(_ reset: CapacityReset) -> some View {
         HStack(spacing: 8) {
-            Text(reset.accountName).lineLimit(1)
+            Text(reset.accountName).lineLimit(1).truncationMode(.middle).help(reset.accountName)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(reset.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
                 .foregroundStyle(.teal)

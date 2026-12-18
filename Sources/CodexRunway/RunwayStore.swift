@@ -664,9 +664,9 @@ final class RunwayStore: ObservableObject {
             do {
                 try Task.checkCancellation()
                 let warnings = try await collectAnalytics(account: account, forceChats: true, useSavedLogin: true)
-                errors.append(contentsOf: warnings.map { "\(account.name): \($0)" })
+                errors.append(contentsOf: warnings.map { "\(account.displayEmail): \($0)" })
             } catch {
-                errors.append("\(account.name): \(error.localizedDescription)")
+                errors.append("\(account.displayEmail): \(error.localizedDescription)")
                 if error is CancellationError { break }
             }
         }
@@ -749,7 +749,7 @@ final class RunwayStore: ObservableObject {
                     response = try await readProfile()
                     guard try isCurrentAccount(account) else { throw AnalyticsClientError.accountChanged }
                     do { try synchronizeSavedLogin() }
-                    catch { errors.append("\(account.name): Saved login: \(error.localizedDescription)") }
+                    catch { errors.append("\(account.displayEmail): Saved login: \(error.localizedDescription)") }
                 } else {
                     guard let login = savedLogin(for: account) else { throw CodexAppServerError.server("Save this account’s login in Settings before refreshing.") }
                     let configuration = try await readLoginConfiguration()
@@ -764,7 +764,7 @@ final class RunwayStore: ObservableObject {
                 accounts[index].profile = AccountProfile.merging(response.usage, into: accounts[index].profile, now: now())
                 save()
             } catch {
-                errors.append("\(account.name): \(error.localizedDescription)")
+                errors.append("\(account.displayEmail): \(error.localizedDescription)")
                 if error is CancellationError { break }
             }
         }

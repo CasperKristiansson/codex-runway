@@ -159,27 +159,24 @@ private struct AccountSettingsRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if let account {
+                if account != nil {
                     Button { expanded.toggle() } label: {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.caption.weight(.semibold)).frame(width: 20, height: 24).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .help("Credits and reset history")
-                    .accessibilityLabel("\(expanded ? "Hide" : "Show") details for \(account.name)")
+                    .accessibilityLabel("\(expanded ? "Hide" : "Show") details for \(email)")
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(account?.name ?? email).font(.body.weight(.semibold)).lineLimit(1).help(account?.name ?? email)
-                        if let account { Text(account.planName).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-                        if expired {
-                            Text("Sign-in required").font(.caption.weight(.medium))
-                                .foregroundStyle(Color(red: 0.65, green: 0.31, blue: 0.02)).fixedSize()
-                        }
+                HStack(spacing: 8) {
+                    Text(email).font(.body.weight(.semibold)).lineLimit(1)
+                        .truncationMode(.middle).textSelection(.enabled).help(email)
+                    if let account {
+                        Text(account.planName).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    if account != nil {
-                        Text(email).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                            .truncationMode(.middle).textSelection(.enabled).help(email)
+                    if expired {
+                        Text("Sign-in required").font(.caption.weight(.medium))
+                            .foregroundStyle(Color(red: 0.65, green: 0.31, blue: 0.02)).fixedSize()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,7 +185,7 @@ private struct AccountSettingsRow: View {
                     Toggle("Overview", isOn: Binding(get: { account.isEnabled },
                         set: { store.setAccountEnabled(id: account.id, enabled: $0) }))
                         .toggleStyle(.switch).controlSize(.small).fixedSize()
-                        .accessibilityLabel("Show \(account.name) in Overview")
+                        .accessibilityLabel("Show \(email) in Overview")
                         .help("Include in Overview and the capacity forecast")
                 }
                 HStack(spacing: 8) {

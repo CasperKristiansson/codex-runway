@@ -107,7 +107,8 @@ struct CodexAccount: Codable, Identifiable, Equatable {
     }
 
     var displayEmail: String {
-        email.isEmpty ? "No email available" : email
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        return address.isEmpty ? "No email available" : address
     }
 
     var capacityUnits: Double? {

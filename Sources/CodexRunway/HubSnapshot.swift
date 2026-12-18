@@ -65,7 +65,7 @@ enum HubSnapshot {
             let needsSignIn = login.map { store.savedLoginsNeedingSignIn.contains($0.id) } ?? false
             let refreshError = needsSignIn ? LoginSwitchError.savedSessionExpired.localizedDescription
                 : store.savedUsageErrors[account.id].map { _ in "Usage refresh failed. Last successful reading retained; see native Runway for details." }
-            return ["id": account.id.uuidString, "name": safe(account.name), "email": safe(account.displayEmail),
+            return ["id": account.id.uuidString, "name": safe(account.displayEmail), "email": safe(account.displayEmail),
                     "plan": safe(account.planName), "enabled": account.isEnabled,
                     "current": account.id == store.activeAccountID,
                     "capacityUnits": optional(account.capacityUnits),
@@ -117,7 +117,7 @@ enum HubSnapshot {
         let response: [String: Any] = ["savedCount": saved.count, "accountCount": accounts.count, "since": since, "until": today,
                 "accounts": saved.map { account, archive -> [String: Any] in
                     func within(_ date: String) -> Bool { date >= since && date <= today }
-                    return ["id": account.id.uuidString, "name": safe(account.name), "capacityUnits": optional(account.capacityUnits),
+                    return ["id": account.id.uuidString, "name": safe(account.displayEmail), "capacityUnits": optional(account.capacityUnits),
                             "fetchedAt": date(archive.messagesFetchedAt ?? archive.usageFetchedAt),
                             "freshness": optional(archive.dataFreshnessTimestamp),
                             "messages": archive.messages.filter { within($0.date) }.prefix(366).map { row in

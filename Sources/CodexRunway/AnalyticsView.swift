@@ -109,11 +109,12 @@ struct AnalyticsView: View {
                 Picker("Account", selection: $selection) {
                     Text("All accounts").tag(nil as UUID?)
                     ForEach(store.accounts) { account in
-                        Text(account.name + (account.isEnabled ? "" : " · Inactive")).tag(Optional(account.id))
+                        Text(account.displayEmail + (account.isEnabled ? "" : " · Inactive")).tag(Optional(account.id))
                     }
                 }
                 .labelsHidden()
-                .frame(width: 260)
+                .frame(width: 300)
+                .help(selectedAccount?.displayEmail ?? "All accounts")
                 Spacer()
                 if let latest = saved.compactMap({ $0.1.messagesFetchedAt ?? $0.1.usageFetchedAt }).max() {
                     Text("Saved \(latest.formatted(date: .abbreviated, time: .shortened))")
@@ -178,7 +179,7 @@ struct AnalyticsView: View {
 
     private var planSection: some View {
         let periods = saved.flatMap { account, archive in
-            archive.planPeriods.filter { $0.windowMinutes == planWindow }.map { (account.name, $0) }
+            archive.planPeriods.filter { $0.windowMinutes == planWindow }.map { (account.displayEmail, $0) }
         }.sorted { $0.1.startsAt > $1.1.startsAt }
         let previewCount = 5
         let displayed = showsAllPlanPeriods ? periods[...] : periods.prefix(previewCount)
@@ -231,7 +232,7 @@ struct AnalyticsView: View {
             "Compare each saved task's plan and credit usage · Synced \($0.formatted(date: .abbreviated, time: .shortened))"
         } ?? "Compare each saved task's plan and credit usage"
         let rows = saved.flatMap { account, archive in
-            archive.chats.map { AnalyticsChatDisplayRow(accountName: account.name, chat: $0) }
+            archive.chats.map { AnalyticsChatDisplayRow(accountName: account.displayEmail, chat: $0) }
         }.filter { $0.chat.weeklyLimitPercent != nil }
             .sorted { ($0.chat.weeklyLimitPercent ?? 0) > ($1.chat.weeklyLimitPercent ?? 0) }
         let displayed = showsAllChats ? rows : Array(rows.prefix(5))
@@ -290,6 +291,7 @@ struct AnalyticsView: View {
                 Text("\(String(period.startsAt.prefix(10))) – \(String(period.endsAt.prefix(10)))")
                 if selectedAccount == nil {
                     Text(accountName).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(accountName)
                 }
                 Spacer()
                 Text(period.usedBasisPoints.map(percent) ?? "—")
@@ -613,7 +615,8 @@ private struct AnalyticsChatRow: View {
                         .frame(width: 12)
                     Text(chat.title).lineLimit(1)
                     if showsAccountName {
-                        Text(accountName).foregroundStyle(.secondary).lineLimit(1)
+                        Text(accountName).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(accountName)
                     }
                     Spacer(minLength: 8)
                     Text(chat.weeklyLimitPercent.map { String(format: "%.2f%%", $0) } ?? "—")

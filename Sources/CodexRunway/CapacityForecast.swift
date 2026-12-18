@@ -209,7 +209,7 @@ enum CapacityForecast {
             }
             if reset && wasKnown {
                 result.history.append(CapacityPoint(date: date, units: before, segment: segment))
-                result.resets.append(CapacityReset(date: date, accountName: accounts[event.index].name,
+                result.resets.append(CapacityReset(date: date, accountName: accounts[event.index].displayEmail,
                     before: before, after: after, projected: false, assumed: event.assumed))
             }
             result.history.append(CapacityPoint(date: date, units: after, segment: segment))
@@ -228,7 +228,7 @@ enum CapacityForecast {
         result.history.append(CapacityPoint(date: now, units: result.remaining, segment: segment))
         result.resets += accounts.indices.compactMap { index in
             guard latest[index].resetAt > now else { return nil }
-            return CapacityReset(date: latest[index].resetAt, accountName: accounts[index].name,
+            return CapacityReset(date: latest[index].resetAt, accountName: accounts[index].displayEmail,
                 before: 0, after: 0, projected: true, hasEstimate: false)
         }
         if zip(accounts, latest).contains(where: { ($0.1.capacityUnits ?? $0.0.capacityUnits!) != $0.0.capacityUnits! }) {
@@ -339,7 +339,7 @@ enum CapacityForecast {
             for index in simultaneous {
                 let before = balances.reduce(0, +)
                 balances[index] = accounts[index].capacityUnits!
-                result.resets.append(CapacityReset(date: boundary, accountName: accounts[index].name,
+                result.resets.append(CapacityReset(date: boundary, accountName: accounts[index].displayEmail,
                     before: before, after: balances.reduce(0, +), projected: true))
             }
             pending.removeAll { simultaneous.contains($0) }

@@ -189,6 +189,8 @@ struct BridgeChecks {
         fixtureSnapshot["history"] = try HubSnapshot.history(accounts: store.accounts, now: time)
         let export = try JSONSerialization.data(withJSONObject: fixtureSnapshot, options: [.sortedKeys])
         let text = String(decoding: export, as: UTF8.self)
+        try check(!text.contains(first.name) && !text.contains(second.name), "Account aliases must stay out of hub labels")
+        try check(Set(report.resets.map(\.accountName)) == [first.email, second.email], "Reset labels use account emails")
         try check(!text.contains("NEVER_EXPORT") && !text.contains("access_token") && !text.contains("refresh_token"))
         if CommandLine.arguments.count > 1 { try export.write(to: URL(fileURLWithPath: CommandLine.arguments[1])) }
         for invalid in ["{\"version\":2,\"kind\":\"snapshot\"}", "{\"version\":1,\"kind\":\"snapshot\",\"token\":\"x\"}", "{\"version\":1,\"kind\":\"snapshot\",\"days\":8}"] {

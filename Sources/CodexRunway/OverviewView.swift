@@ -48,9 +48,9 @@ private struct OverviewAccountCard: View {
             let resets = account.bankedResetDetails
             let count = resets?.remainingCount(at: now) ?? snapshot?.bankedResetCount
             VStack(alignment: .leading, spacing: 4) {
+                Text(account.displayEmail).font(.body.weight(.semibold))
+                    .lineLimit(1).truncationMode(.middle).help(account.displayEmail)
                 HStack(spacing: 6) {
-                    Text(account.name).font(.body.weight(.semibold))
-                        .lineLimit(1).help(account.name)
                     Text(account.planName).foregroundStyle(.secondary)
                         .lineLimit(1).help(account.planName)
                     Spacer(minLength: 0)
@@ -63,8 +63,6 @@ private struct OverviewAccountCard: View {
                         SavedUsageRefreshButton(account: account, iconOnly: true)
                     }
                 }.frame(height: 22)
-                Text(account.displayEmail).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle).help(account.displayEmail)
                 if let snapshot {
                     HStack(alignment: .firstTextBaseline) {
                         Text("\(snapshot.remainingPercent(at: now), specifier: "%.0f")% left")
