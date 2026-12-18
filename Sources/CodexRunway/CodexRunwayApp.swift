@@ -203,7 +203,6 @@ struct AccountCard: View {
     @EnvironmentObject private var store: RunwayStore
     let account: CodexAccount
     let isActive: Bool
-    var showsBenefits = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -224,25 +223,7 @@ struct AccountCard: View {
                         if isActive {
                             Text("Current")
                         } else {
-                            Button { Task { await store.refreshUsage(accountID: account.id) } } label: {
-                                HStack(spacing: 3) {
-                                    if store.refreshingSavedAccountID == account.id {
-                                        ProgressView().controlSize(.mini).frame(width: 10, height: 10)
-                                    } else {
-                                        Image(systemName: store.savedUsageErrors[account.id] == nil ? "arrow.clockwise" : "exclamationmark.circle")
-                                            .font(.system(size: 10))
-                                    }
-                                    Text("Refresh")
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                            .disabled(!store.canRefreshUsage(for: account))
-                            .help(store.savedUsageErrors[account.id] ?? (store.savedLogin(for: account) == nil
-                                ? "Save this account’s login in Settings to refresh its usage."
-                                : "Refresh usage for \(account.displayEmail) without switching Codex."))
-                            .accessibilityLabel("Refresh usage for \(account.displayEmail)")
-                            .modifier(ButtonHoverFeedback(tint: .indigo, cornerRadius: 4))
+                            SavedUsageRefreshButton(account: account)
                         }
                     }
                     .font(.caption)
@@ -253,14 +234,12 @@ struct AccountCard: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("\(snapshot.remainingPercent(at: now), specifier: "%.0f")% left")
                             .font(.subheadline.weight(.medium))
-                        if !showsBenefits {
-                            Text(popupBenefits(now: now))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize()
-                                .help(account.creditBalance.map { "Credits: \($0.displayBalance) · Updated \(StatusDates.elapsed(since: $0.fetchedAt, now: now)). Full reset details are in Settings." }
-                                    ?? "Refresh usage to load this account’s credit balance.")
-                        }
+                        Text(popupBenefits(now: now))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .help(account.creditBalance.map { "Credits: \($0.displayBalance) · Updated \(StatusDates.elapsed(since: $0.fetchedAt, now: now)). Full reset details are in Settings." }
+                                ?? "Refresh usage to load this account’s credit balance.")
                     }
                 } else {
                     Text("Not refreshed")
@@ -274,7 +253,7 @@ struct AccountCard: View {
                     .tint(isActive ? Color.indigo.opacity(0.7) : Color.gray.opacity(0.55))
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     let updated = "\(snapshot.assumesReset(at: context.date) ? "Reset assumed · Synced" : "Last updated"): \(StatusDates.elapsed(since: snapshot.capturedAt, now: context.date))"
-                    let resetLabel = showsBenefits ? "Next allowance refill" : "Next reset"
+                    let resetLabel = "Next reset"
                     let reset = snapshot.nextReset(at: context.date).map { "\(resetLabel): \(StatusDates.reset($0, now: context.date))" } ?? "\(resetLabel): Unknown"
                     ViewThatFits(in: .horizontal) {
                         HStack {
@@ -290,10 +269,6 @@ struct AccountCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
-            }
-            if showsBenefits {
-                Divider().padding(.vertical, 3)
-                AccountBenefitsView(account: account)
             }
         }
         .padding(10)
@@ -326,5 +301,35 @@ struct AccountCard: View {
         }
         let count = account.bankedResetDetails?.remainingCount(at: now) ?? account.latestSnapshot?.bankedResetCount
         return [credits, count.map { "\($0) banked" }].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+struct SavedUsageRefreshButton: View {
+    @EnvironmentObject private var store: RunwayStore
+    let account: CodexAccount
+    var iconOnly = false
+
+    var body: some View {
+        Button { Task { await store.refreshUsage(accountID: account.id) } } label: {
+            HStack(spacing: 3) {
+                if store.refreshingSavedAccountID == account.id {
+                    ProgressView().controlSize(.mini).frame(width: 10, height: 10)
+                } else {
+                    Image(systemName: store.savedUsageErrors[account.id] == nil ? "arrow.clockwise" : "exclamationmark.circle")
+                        .font(.system(size: 10))
+                }
+                if !iconOnly { Text("Refresh") }
+            }
+            .frame(minWidth: iconOnly ? 22 : nil, minHeight: iconOnly ? 22 : nil)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!store.canRefreshUsage(for: account))
+        .help(store.savedUsageErrors[account.id] ?? (store.savedLogin(for: account) == nil
+            ? "Save this account’s login in Settings to refresh its usage."
+            : "Refresh usage for \(account.displayEmail) without switching Codex."))
+        .accessibilityLabel("Refresh usage for \(account.displayEmail)")
+        .modifier(ButtonHoverFeedback(tint: .indigo, cornerRadius: 4))
     }
 }

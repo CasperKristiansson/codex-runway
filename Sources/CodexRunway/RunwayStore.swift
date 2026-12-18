@@ -162,21 +162,64 @@ final class RunwayStore: ObservableObject {
         }
     }
 
-    func addLogin() async {
+    func addLogin(for account: CodexAccount? = nil) async {
+        await connectLogin(account: account, replacing: nil)
+    }
+
+    func reconnectLogin(_ login: SavedLoginProfile) async {
+        await connectLogin(account: accounts.first { savedLogin(for: $0)?.id == login.id }, replacing: login)
+    }
+
+    private func connectLogin(account: CodexAccount?, replacing login: SavedLoginProfile?) async {
+        var refreshID: UUID?
         await performLoginOperation {
             guard !self.loginRecoveryPending else { throw LoginSwitchError.recoveryRequired }
+            if let login, !self.savedLogins.contains(login) { throw LoginSwitchError.reconnectChanged }
             let configuration = try await self.readLoginConfiguration()
             try configuration.validate()
-            self.loginCanCancel = true
-            self.setLoginMessage("Complete sign-in in your browser.")
-            let data = try await self.signIn(configuration)
-            try Task.checkCancellation()
-            self.loginCanCancel = false
-            let profile = try self.loginSwitcher.importLogin(data, configuration: configuration)
+            let profile: SavedLoginProfile
+            if let login, try self.loginSwitcher.isCurrent(login) {
+                // Never replace a live Codex session with an isolated browser login.
+                self.setLoginMessage("Checking the current Codex login…")
+                let usage: ActiveCodexAccount
+                do { usage = try await self.readAccount() }
+                catch CodexAppServerError.authenticationExpired {
+                    self.savedLoginsNeedingSignIn.insert(login.id)
+                    throw LoginSwitchError.reconnectCurrent
+                }
+                catch CodexAppServerError.unauthorized { throw LoginSwitchError.reconnectCurrent }
+                guard self.matches(usage, login: login) else { throw LoginSwitchError.reconnectMismatch }
+                try Task.checkCancellation()
+                profile = try self.loginSwitcher.saveCurrent(configuration: configuration, replacing: login)
+                self.selectLoginProfile(profile)
+                self.refreshError = nil
+                if let index = self.accounts.firstIndex(where: { $0.id == self.activeAccountID }),
+                   !self.appendUsage(usage, index: index) {
+                    self.refreshError = CodexAppServerError.quotaWindowUnavailable.localizedDescription
+                }
+            } else {
+                self.loginCanCancel = true
+                let email = login?.email ?? account?.email
+                self.setLoginMessage(email.map { "Sign in as \($0) in your browser." } ?? "Complete sign-in in your browser.")
+                let data = try await self.signIn(configuration)
+                try Task.checkCancellation()
+                self.loginCanCancel = false
+                if let account, login == nil {
+                    let candidate = try CodexLoginCache(data).profile(home: self.loginSwitcher.authFile.home)
+                    guard self.matches(account, login: candidate) else { throw LoginSwitchError.reconnectMismatch }
+                    guard !self.savedLogins.contains(where: { $0.id == candidate.id }) else {
+                        throw LoginSwitchError.reconnectChanged
+                    }
+                }
+                profile = try self.loginSwitcher.importLogin(data, configuration: configuration, replacing: login)
+                refreshID = account?.id
+            }
             self.clearSavedLoginFailure(profile)
             self.reloadSavedLogins()
-            self.setLoginMessage("Added \(profile.email).")
+            guard !self.loginRecoveryPending else { return }
+            self.setLoginMessage(login == nil ? "Added \(profile.email)." : "Reconnected \(profile.email).")
         }
+        if let refreshID { await refreshUsage(accountID: refreshID) }
     }
 
     func switchLogin(id: String, openCodex: Bool = true) async {
@@ -297,7 +340,7 @@ final class RunwayStore: ObservableObject {
         defer { isManagingLogin = false; loginCanCancel = false; loginTask = nil }
         let task = Task { @MainActor in
             do { try await action() }
-            catch is CancellationError { self.setLoginMessage("Cancelled. No account switch was committed.") }
+            catch is CancellationError { self.setLoginMessage("Cancelled.") }
             catch {
                 var actionHelp: String?
                 if let failure = error as? LoginSwitchError {
@@ -488,6 +531,10 @@ final class RunwayStore: ObservableObject {
             catch { setLoginMessage("Usage refreshed, but the saved login could not be updated. \(error.localizedDescription)", isError: true) }
             return refreshed
         } catch {
+            if case CodexAppServerError.authenticationExpired = error,
+               let current = savedLogins.first(where: { (try? loginSwitcher.isCurrent($0)) == true }) {
+                savedLoginsNeedingSignIn.insert(current.id)
+            }
             activeAccountID = nil
             if presentFailure { refreshError = error.localizedDescription }
             return false

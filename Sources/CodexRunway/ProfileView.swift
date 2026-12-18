@@ -1,77 +1,34 @@
 import SwiftUI
 
-private final class ProfileViewState: ObservableObject {
-    @Published var mode = ProfileHeatmap.Mode.daily
-}
-
 struct ProfileView: View {
     @EnvironmentObject private var store: RunwayStore
-    @StateObject private var state = ProfileViewState()
-    @Binding var selection: UUID?
-    private var mode: ProfileHeatmap.Mode { state.mode }
-
-    private var selectedAccount: CodexAccount? { store.accounts.first { $0.id == selection } }
-    private var included: [CodexAccount] { store.historyAccounts(accountID: selection) }
-    private var profile: AccountProfile? {
-        if let selectedAccount { return selectedAccount.profile }
-        return AccountProfile.combined(included.compactMap(\.profile), now: .now)
-    }
+    @State private var mode = ProfileHeatmap.Mode.daily
+    @State private var showingError = false
 
     var body: some View {
+        let accounts = store.historyAccounts()
+        let profiles = accounts.compactMap(\.profile)
+        let profile = AccountProfile.combined(profiles, now: .now)
         ScrollView {
             VStack(spacing: 0) {
-                HStack {
-                    Picker("Account", selection: $selection) {
-                        Text("All accounts").tag(nil as UUID?)
-                        ForEach(store.accounts) { account in
-                            Text(account.name + (account.isEnabled ? "" : " · Inactive")).tag(Optional(account.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 260)
-                    Spacer()
-                    if let error = store.profileRefreshError {
-                        Image(systemName: "exclamationmark.circle")
-                            .foregroundStyle(.orange)
-                            .help(error)
-                            .accessibilityLabel("Profile refresh error: \(error)")
-                    }
-                    Button {
-                        Task { await store.refreshProfile(accountID: selection) }
-                    } label: {
-                        Label(store.isRefreshingProfile ? "Refreshing…" : selection == nil ? "Refresh active profiles" : "Refresh profile", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(store.loginActionsDisabled || store.loginRecoveryPending || (selection == nil ? store.dashboardAccounts.isEmpty : included.isEmpty))
-                    .help("All accounts shows every saved profile; refresh updates active accounts only. Select an inactive account to refresh it individually with a saved login.")
-                }
-                .padding(.bottom, 22)
-
                 ZStack {
                     Circle().fill(Color(red: 0.95, green: 0.77, blue: 0.19))
-                    if let account = selectedAccount {
-                        Text(String(account.name.prefix(2)).uppercased()).font(.system(size: 28, weight: .light)).foregroundStyle(.white)
-                    } else {
-                        Image(systemName: "person.2.fill").font(.system(size: 26)).foregroundStyle(.white)
-                    }
+                    Image(systemName: "person.2.fill").font(.system(size: 26)).foregroundStyle(.white)
                 }
                 .frame(width: 76, height: 76)
-                Text(selectedAccount?.name ?? "All accounts")
+                .overlay(alignment: .bottomTrailing) { refreshButton.offset(x: 4, y: 4) }
+                .padding(.top, 47)
+                Text("All accounts")
                     .font(.system(size: 23)).padding(.top, 16)
-                HStack(spacing: 8) {
-                    Text(selectedAccount?.displayEmail ?? "\(included.filter { $0.profile != nil }.count)/\(included.count) profiles saved")
-                    if let account = selectedAccount {
-                        Text(account.planName).padding(.horizontal, 7).padding(.vertical, 2)
-                            .overlay(Capsule().strokeBorder(.gray.opacity(0.18)))
-                    }
-                }
-                .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 6)
+                Text("\(profiles.count)/\(accounts.count) profiles saved")
+                    .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 6)
 
-                stats.padding(.top, 32)
+                stats(profile?.summary).padding(.top, 32)
                 HStack {
                     Text("Token activity").font(.system(size: 14, weight: .medium))
                     Spacer()
                     ForEach(ProfileHeatmap.Mode.allCases, id: \.self) { item in
-                        Button(item.rawValue) { state.mode = item }
+                        Button(item.rawValue) { mode = item }
                             .buttonStyle(.plain)
                             .foregroundStyle(mode == item ? Color.primary : .secondary)
                             .padding(.horizontal, 3)
@@ -87,18 +44,58 @@ struct ProfileView: View {
         .background(.white)
     }
 
-    private var stats: some View {
+    private var refreshButton: some View {
+        ZStack {
+            Circle().fill(.white).shadow(color: .black.opacity(0.09), radius: 3, y: 1)
+            Circle().strokeBorder(.black.opacity(0.10))
+            if store.isRefreshingProfile {
+                ProgressView().controlSize(.small).accessibilityLabel("Refreshing active profiles")
+            } else {
+                Button {
+                    Task { await store.refreshProfile() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(ButtonHoverFeedback(tint: .blue, cornerRadius: 15))
+                .disabled(store.loginActionsDisabled || store.loginRecoveryPending || store.dashboardAccounts.isEmpty)
+                .accessibilityLabel("Refresh active profiles")
+                .help(store.dashboardAccounts.isEmpty ? "Enable an account in Settings to refresh." : "Refresh active profiles")
+            }
+        }
+        .frame(width: 30, height: 30)
+        .overlay(alignment: .trailing) {
+            if let error = store.profileRefreshError {
+                Button { showingError.toggle() } label: {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help(error)
+                .accessibilityLabel("Profile refresh error: \(error)")
+                .popover(isPresented: $showingError) {
+                    Text(error).textSelection(.enabled).frame(width: 300, alignment: .leading).padding()
+                }
+                .offset(x: 28)
+            }
+        }
+    }
+
+    private func stats(_ summary: ProfileSummary?) -> some View {
         HStack(spacing: 0) {
-            stat(ProfileFormat.tokens(profile?.summary.lifetimeTokens), "Lifetime tokens")
+            stat(ProfileFormat.tokens(summary?.lifetimeTokens), "Lifetime tokens")
             Divider().frame(height: 36)
-            stat(ProfileFormat.tokens(profile?.summary.peakDailyTokens), "Peak tokens")
+            stat(ProfileFormat.tokens(summary?.peakDailyTokens), "Peak tokens")
             Divider().frame(height: 36)
-            stat(ProfileFormat.duration(profile?.summary.longestRunningTurnSec), "Longest chat")
+            stat(ProfileFormat.duration(summary?.longestRunningTurnSec), "Longest chat")
                 .help("Longest-running agent turn reported by Codex")
             Divider().frame(height: 36)
-            stat(ProfileFormat.days(profile?.summary.currentStreakDays), "Current streak")
+            stat(ProfileFormat.days(summary?.currentStreakDays), "Current streak")
             Divider().frame(height: 36)
-            stat(ProfileFormat.days(profile?.summary.longestStreakDays), "Longest streak")
+            stat(ProfileFormat.days(summary?.longestStreakDays), "Longest streak")
         }
         .padding(.vertical, 12)
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.gray.opacity(0.14)))

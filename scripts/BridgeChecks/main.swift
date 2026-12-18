@@ -219,7 +219,7 @@ struct BridgeChecks {
         let expiredRows = try reply(wire("snapshot"))["accounts"] as! [[String: Any]]
         let expiredRow = expiredRows.first { $0["id"] as? String == second.id.uuidString }
         try check(expiredRow?["needsSignIn"] as? Bool == true)
-        try check((expiredRow?["refreshError"] as? String)?.contains("Add Account") == true)
+        try check((expiredRow?["refreshError"] as? String)?.contains("Reconnect") == true)
         try check(store.accounts == successful)
         flags.savedSessionExpired = false
         // Native edits reconcile on the next cached read, including preferences.

@@ -20,7 +20,7 @@ private struct CapacityGraphContent: View {
     @EnvironmentObject private var store: RunwayStore
     @ObservedObject var selection: RunwayDisplayPreferences
     let expanded: Bool
-    private var displayHeight: CGFloat { expanded ? 300 : CapacityDisplayLayout.height }
+    private var displayHeight: CGFloat { expanded ? 218 : CapacityDisplayLayout.height }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in

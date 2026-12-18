@@ -47,6 +47,15 @@ private final class Fixture {
 }
 
 @MainActor
+private final class ReconnectFixture {
+    var browserResult = Data()
+    var cancelSignIn = false
+    var expired = true
+    var browserCalls = 0
+    var currentExpired = false
+}
+
+@MainActor
 private final class LifecycleFixture {
     var closes = 0
     var opens = 0
@@ -316,7 +325,7 @@ struct LoginChecks {
         lifecycle.revoked = true
         await lifecycleStore.switchLogin(id: secondProfile.id)
         try check(lifecycle.closes == 0 && lifecycle.opens == 0 && lifecycleStore.loginStatusIsError && (try read()) == previous)
-        precondition(lifecycleStore.loginStatusMessage?.contains("Add Account") == true)
+        precondition(lifecycleStore.loginStatusMessage?.contains("Reconnect") == true)
         lifecycle.revoked = false
         lifecycle.declineQuit = true
         await lifecycleStore.switchLogin(id: secondProfile.id)
@@ -518,6 +527,79 @@ struct LoginChecks {
         precondition(quotaCalls == 2 && savedQuotaCalls == 3 && usageStore.activeAccountID == activeRow.id)
         try check((try read()) == previous)
         fixture.open = false
+
+        // Reconnecting targets one saved identity, even when a browser returns
+        // another workspace with the same email. Never forget the old login first.
+        let reconnectVault = MemoryLoginStore()
+        let reconnectSwitcher = CodexLoginSwitcher(home: root, vault: reconnectVault, recovery: recovery,
+            assertClosed: { preconditionFailure("Reconnect must leave Codex open") })
+        let currentLogin = try reconnectSwitcher.saveCurrent(configuration: config)
+        try reconnectVault.save(SavedCodexLogin(profile: secondProfile, credentials: second))
+        let flow = ReconnectFixture()
+        let reconnect = RunwayStore(defaults: usageDefaults,
+            forecastJournal: ForecastJournal(directory: root.appendingPathComponent("reconnect-journal")),
+            analyticsEnabled: false, loginSwitcher: reconnectSwitcher, readLoginConfiguration: { config },
+            readSavedUsage: { id, _ in
+                precondition(id == secondProfile.id)
+                if flow.expired { throw CodexAppServerError.authenticationExpired }
+                return usage("second@example.com", id: "account-two")
+            }, synchronizeSavedLogin: {}, closeDesktop: { preconditionFailure() },
+            signIn: { _ in
+                flow.browserCalls += 1
+                if flow.cancelSignIn { throw CancellationError() }
+                return flow.browserResult
+            }, readProfile: { throw CodexAppServerError.invalidResponse }, readAccount: {
+                if flow.currentExpired { throw CodexAppServerError.authenticationExpired }
+                return usage("first@example.com", id: "account-one")
+            })
+        reconnect.reloadSavedLogins()
+        _ = await reconnect.refreshActiveAccount()
+        reconnect.setAccountEnabled(id: inactiveRow.id, enabled: false)
+        await reconnect.refreshUsage(accountID: inactiveRow.id)
+        let priorRows = reconnect.accounts
+        precondition(reconnect.savedLoginsNeedingSignIn.contains(secondProfile.id))
+        for invalid in [third, try credentials("second@example.com", account: "other-workspace")] {
+            flow.browserResult = invalid
+            await reconnect.reconnectLogin(secondProfile)
+            precondition(reconnect.loginStatusIsError && reconnect.accounts == priorRows)
+            precondition(reconnectVault.values.count == 2 && reconnectVault.values[secondProfile.id]?.credentials == second)
+        }
+        flow.cancelSignIn = true
+        await reconnect.reconnectLogin(secondProfile)
+        precondition(reconnect.savedLoginsNeedingSignIn.contains(secondProfile.id))
+        precondition(reconnectVault.values[secondProfile.id]?.credentials == second)
+        flow.cancelSignIn = false
+        flow.browserResult = newerSecond
+        reconnectVault.failSave = true
+        await reconnect.reconnectLogin(secondProfile)
+        precondition(reconnect.loginStatusIsError && reconnectVault.values[secondProfile.id]?.credentials == second)
+        reconnectVault.failSave = false
+        flow.expired = false
+        await reconnect.reconnectLogin(secondProfile)
+        precondition(!reconnect.loginStatusIsError && reconnect.savedLoginsNeedingSignIn.isEmpty)
+        precondition(reconnect.savedUsageErrors[inactiveRow.id] == nil && reconnect.activeAccountID == activeRow.id)
+        precondition(reconnect.accounts.map(\.id) == priorRows.map(\.id) && !reconnect.accounts[1].isEnabled)
+        precondition(reconnect.accounts[0] == priorRows[0] && reconnect.accounts[1].snapshots.dropLast() == priorRows[1].snapshots[...])
+        precondition(reconnectVault.values.count == 2 && reconnectVault.values[secondProfile.id]?.credentials == newerSecond)
+        await reconnect.reconnectLogin(secondProfile) // stale row cannot overwrite the renewed login
+        precondition(reconnect.loginStatusIsError && flow.browserCalls == 5)
+        flow.currentExpired = true
+        _ = await reconnect.refreshActiveAccount()
+        precondition(reconnect.activeAccountID == nil && reconnect.savedLoginsNeedingSignIn.contains(currentLogin.id))
+        await reconnect.reconnectLogin(currentLogin)
+        precondition(reconnect.loginStatusIsError && flow.browserCalls == 5)
+        flow.currentExpired = false
+        await reconnect.reconnectLogin(currentLogin)
+        try check(!reconnect.loginStatusIsError && flow.browserCalls == 5 && (try read()) == previous)
+        precondition(reconnect.activeAccountID == activeRow.id && reconnect.savedLoginsNeedingSignIn.isEmpty)
+        reconnect.forgetLogin(id: secondProfile.id)
+        flow.browserResult = third
+        await reconnect.addLogin(for: inactiveRow)
+        precondition(reconnect.loginStatusIsError && reconnectVault.values.count == 1)
+        flow.browserResult = newerSecond
+        await reconnect.addLogin(for: inactiveRow)
+        try check(!reconnect.loginStatusIsError && reconnectVault.values.count == 2 && (try read()) == previous)
+        print("Reconnect checks passed")
 
         // Exercise the actual App Server transport with a synthetic child.
         // Sequential reuse must not receive a stale child's exit notification.

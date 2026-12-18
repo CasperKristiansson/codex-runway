@@ -152,12 +152,22 @@ final class CodexLoginSwitcher {
         return try CodexLoginCache(current).matches(target.profile, home: authFile.home)
     }
 
-    func importLogin(_ data: Data, configuration: CodexLoginConfiguration) throws -> SavedLoginProfile {
+    // Validate the selected Keychain entry again under the operation lock. The
+    // browser can return another account, or the entry may have changed meanwhile.
+    private func checkReconnect(_ expected: SavedLoginProfile?, cache: CodexLoginCache) throws {
+        guard let expected else { return }
+        guard cache.matches(expected, home: authFile.home) else { throw LoginSwitchError.reconnectMismatch }
+        guard try vault.profiles().contains(expected) else { throw LoginSwitchError.reconnectChanged }
+    }
+
+    func importLogin(_ data: Data, configuration: CodexLoginConfiguration,
+                     replacing expected: SavedLoginProfile? = nil) throws -> SavedLoginProfile {
         let lock = try authFile.acquireOperationLock()
         defer { try? lock.close() }
         guard try !hasPendingRecovery() else { throw LoginSwitchError.recoveryRequired }
         let cache = try CodexLoginCache(data)
         try configuration.validate(cache)
+        try checkReconnect(expected, cache: cache)
         let profile = cache.profile(home: authFile.home, now: now())
         // Adding the currently active identity must retain its freshest token chain.
         if let current = try authFile.read(), let active = try? CodexLoginCache(current), active.matches(profile, home: authFile.home) {
@@ -177,7 +187,8 @@ final class CodexLoginSwitcher {
     }
 
     @discardableResult
-    func saveCurrent(configuration: CodexLoginConfiguration) throws -> SavedLoginProfile {
+    func saveCurrent(configuration: CodexLoginConfiguration,
+                     replacing expected: SavedLoginProfile? = nil) throws -> SavedLoginProfile {
         guard try !hasPendingRecovery() else { throw LoginSwitchError.recoveryRequired }
         try configuration.validate()
         let lock = try authFile.acquireOperationLock()
@@ -186,6 +197,7 @@ final class CodexLoginSwitcher {
         guard let data = try authFile.read() else { throw LoginSwitchError.missingCredentials }
         let cache = try CodexLoginCache(data)
         try configuration.validate(cache)
+        try checkReconnect(expected, cache: cache)
         let profile = cache.profile(home: authFile.home, now: now())
         guard try authFile.read() == data else { throw LoginSwitchError.credentialsChanged }
         try vault.save(SavedCodexLogin(profile: profile, credentials: data))
