@@ -25,7 +25,7 @@ final class CodexRunwayApp: NSObject, NSApplicationDelegate {
         catch HubError.busy { NSApp.terminate(nil); return }
         catch { NSLog("Codex Runway: local hub bridge unavailable.") }
         menuController = StatusPanelController(store: store, backupManager: backupManager)
-        store.reloadSavedLogins()
+        store.loadSavedLoginsAtLaunch()
         hubController = RunwayHubController(store: store, backups: backupManager, openNative: { [weak self] in self?.menuController?.showSettings() })
         hubSocket?.start()
         store.startAutomaticRefresh()
@@ -95,7 +95,7 @@ struct MenuBarView: View {
                         .controlSize(.small)
                 }
                 if store.loginRecoveryPending {
-                    Button("Recover Switch") { Task { await store.recoverLogin() } }
+                    Button(store.loginCheckDeferred ? "Reload Logins" : "Recover Switch") { Task { await store.recoverLogin() } }
                         .disabled(store.loginActionsDisabled)
                         .controlSize(.small)
                 }

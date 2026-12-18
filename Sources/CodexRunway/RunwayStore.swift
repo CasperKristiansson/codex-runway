@@ -23,6 +23,8 @@ final class RunwayStore: ObservableObject {
     @Published private(set) var loginStatusIsError = false
     private(set) var loginActionHelp: String?
     @Published private(set) var loginRecoveryPending = false
+    @Published private(set) var loginCheckDeferred = false
+    private var savedLoginSyncWarning: String?
     @Published private(set) var loginCanCancel = false
     private var loginTask: Task<Void, Never>?
     private let closeDesktop: @MainActor () async throws -> Bool
@@ -140,12 +142,26 @@ final class RunwayStore: ObservableObject {
         isManagingLogin || isRefreshing || isRefreshingProfile || isRefreshingAnalytics || refreshingSavedAccountID != nil
     }
 
+    func loadSavedLoginsAtLaunch() {
+        LoginKeychain.$background.withValue(true) { reloadSavedLogins() }
+    }
+
     func reloadSavedLogins() {
         do {
-            savedLogins = try loginSwitcher.profiles()
+            let profiles = try loginSwitcher.profiles()
             loginRecoveryPending = try loginSwitcher.hasPendingRecovery()
+            savedLogins = profiles
+            if loginCheckDeferred { loginStatusMessage = nil; loginStatusIsError = false }
+            loginCheckDeferred = false
             if loginRecoveryPending { setLoginMessage("An interrupted switch needs recovery. Select Recover Switch before switching or refreshing.", isError: true) }
+        } catch LoginSwitchError.keychain {
+            // Until the recovery journal can be checked, keep the same safety
+            // interlock as a pending switch, but never close Codex to retry.
+            loginRecoveryPending = true
+            loginCheckDeferred = true
+            setLoginMessage("Keychain unavailable. Reload saved logins to retry.", isError: true)
         } catch {
+            loginCheckDeferred = false
             loginRecoveryPending = true
             setLoginMessage(error.localizedDescription, isError: true)
         }
@@ -262,6 +278,10 @@ final class RunwayStore: ObservableObject {
     }
 
     func recoverLogin() async {
+        if loginCheckDeferred {
+            if !loginActionsDisabled { reloadSavedLogins() }
+            return
+        }
         await performLoginOperation {
             self.setLoginMessage("Checking interrupted switch…")
             let configuration = try await self.readLoginConfiguration()
@@ -413,7 +433,15 @@ final class RunwayStore: ObservableObject {
 
     @discardableResult
     private func refreshBackgroundAccounts(presentFailure: Bool = true) async -> Bool {
-        guard !backgroundRefreshing, !loginActionsDisabled, !loginRecoveryPending else { return false }
+        await LoginKeychain.$background.withValue(true) {
+            await collectBackgroundAccounts(presentFailure: presentFailure)
+        }
+    }
+
+    private func collectBackgroundAccounts(presentFailure: Bool) async -> Bool {
+        guard !backgroundRefreshing, !loginActionsDisabled else { return false }
+        if loginCheckDeferred { reloadSavedLogins() }
+        guard !loginRecoveryPending else { return false }
         backgroundRefreshing = true
         defer { backgroundRefreshing = false }
         let succeeded = await refreshActiveAccount(presentFailure: presentFailure, collectAnalytics: false)
@@ -525,10 +553,24 @@ final class RunwayStore: ObservableObject {
             await refreshProfileIfNeeded(accountID: accountID, force: forceProfile)
             if collectAnalytics, analyticsEnabled,
                let externalAccountID = accounts.first(where: { $0.id == accountID })?.externalAccountID {
-                Task { await self.refreshAnalytics(accountID: accountID, externalAccountID: externalAccountID) }
+                Task {
+                    await LoginKeychain.$background.withValue(true) {
+                        await self.refreshAnalytics(accountID: accountID, externalAccountID: externalAccountID)
+                    }
+                }
             }
-            do { try synchronizeSavedLogin() }
-            catch { setLoginMessage("Usage refreshed, but the saved login could not be updated. \(error.localizedDescription)", isError: true) }
+            do {
+                try synchronizeSavedLogin()
+                if let savedLoginSyncWarning, loginStatusMessage == savedLoginSyncWarning {
+                    loginStatusMessage = nil
+                    loginStatusIsError = false
+                }
+                savedLoginSyncWarning = nil
+            } catch {
+                let warning = "Usage refreshed, but the saved login could not be updated. \(error.localizedDescription)"
+                savedLoginSyncWarning = warning
+                setLoginMessage(warning, isError: true)
+            }
             return refreshed
         } catch {
             if case CodexAppServerError.authenticationExpired = error,

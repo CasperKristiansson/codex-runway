@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 
 @MainActor
 private final class MemoryLoginStore: SavedLoginStore {
@@ -854,30 +855,59 @@ struct LoginChecks {
         }
         print("Workspace routing recovery checks passed")
 
-        if ProcessInfo.processInfo.environment["RUNWAY_KEYCHAIN_CHECK"] == "1" {
-            // Disposable service scope; never enumerate the real Codex home.
-            let keychain = KeychainSavedLoginStore(home: root)
-            let keychainRecovery = KeychainLoginRecoveryStore(home: root)
-            defer { try? keychainRecovery.clear() }
-            try keychainRecovery.save(LoginRecoveryRecord(target: secondProfile, original: previous))
-            try check(try keychainRecovery.load()?.original == previous)
-            // A new instance sees the same durable record; profile listings exclude it.
-            try check(try KeychainLoginRecoveryStore(home: root).load()?.target == secondProfile)
-            defer { try? keychain.remove(id: firstProfile.id); try? keychain.remove(id: secondProfile.id) }
-            try keychain.save(SavedCodexLogin(profile: firstProfile, credentials: first))
-            try check(try keychain.profiles().contains { $0.id == firstProfile.id })
-            try check(try keychain.load(id: firstProfile.id).credentials == first)
-            try keychain.save(SavedCodexLogin(profile: firstProfile, credentials: rotatedFirst))
-            try check(try keychain.load(id: firstProfile.id).credentials == rotatedFirst)
-            try keychain.save(SavedCodexLogin(profile: secondProfile, credentials: second))
-            try check(try keychain.profiles().count == 2)
-            try keychain.remove(id: firstProfile.id)
-            try keychain.remove(id: secondProfile.id)
-            try check(try keychain.profiles().isEmpty)
-            try keychainRecovery.clear()
-            try check(try keychainRecovery.load() == nil)
-            print("Disposable macOS Keychain create, list, read, update, and cleanup checks passed")
+        // A denied background request must restore the prior UI policy before
+        // a manual retry. No real Keychain item is needed for this check.
+        func interactionAllowed() -> Bool {
+            var allowed = DarwinBoolean(false)
+            precondition(SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess)
+            return allowed.boolValue
         }
+        let originalUI = interactionAllowed()
+        try LoginKeychain.$background.withValue(true) {
+            let denied = LoginKeychain.perform {
+                precondition(!interactionAllowed())
+                return LoginKeychain.perform {
+                    precondition(!interactionAllowed())
+                    return errSecInteractionNotAllowed
+                }
+            }
+            precondition(denied == errSecInteractionNotAllowed && interactionAllowed() == originalUI)
+            if ProcessInfo.processInfo.environment["RUNWAY_KEYCHAIN_CHECK"] == "1" {
+                // Disposable service scope; never enumerate the real Codex home.
+                let keychain = KeychainSavedLoginStore(home: root)
+                let keychainRecovery = KeychainLoginRecoveryStore(home: root)
+                defer { try? keychainRecovery.clear() }
+                try keychainRecovery.save(LoginRecoveryRecord(target: secondProfile, original: previous))
+                try check(try keychainRecovery.load()?.original == previous)
+                // A new instance sees the same durable record; profile listings exclude it.
+                try check(try KeychainLoginRecoveryStore(home: root).load()?.target == secondProfile)
+                defer { try? keychain.remove(id: firstProfile.id); try? keychain.remove(id: secondProfile.id) }
+                do {
+                    try keychain.save(SavedCodexLogin(profile: firstProfile, credentials: first))
+                    preconditionFailure("An automatic sync must not create a missing login")
+                } catch LoginSwitchError.missingSavedLogin {}
+                try LoginKeychain.$background.withValue(false) {
+                    try keychain.save(SavedCodexLogin(profile: firstProfile, credentials: first))
+                }
+                try check(try keychain.profiles().contains { $0.id == firstProfile.id })
+                try check(try keychain.load(id: firstProfile.id).credentials == first)
+                try keychain.save(SavedCodexLogin(profile: firstProfile, credentials: rotatedFirst))
+                try check(try keychain.load(id: firstProfile.id).credentials == rotatedFirst)
+                try LoginKeychain.$background.withValue(false) {
+                    try keychain.save(SavedCodexLogin(profile: secondProfile, credentials: second))
+                }
+                try check(try keychain.profiles().count == 2)
+                try keychain.remove(id: firstProfile.id)
+                try keychain.remove(id: secondProfile.id)
+                try check(try keychain.profiles().isEmpty)
+                try keychainRecovery.clear()
+                try check(try keychainRecovery.load() == nil)
+                print("Disposable macOS Keychain create, list, read, update, and cleanup checks passed")
+            }
+        }
+        precondition(!LoginKeychain.background && interactionAllowed() == originalUI)
+        precondition(LoginKeychain.perform { interactionAllowed() == originalUI ? errSecSuccess : errSecAuthFailed } == errSecSuccess)
+        print("Background Keychain interaction policy and manual retry checks passed")
         if ProcessInfo.processInfo.environment["RUNWAY_PROCESS_GUARD_CHECK"] == "1" {
             do {
                 try CodexProcessGuard.assertClosed()

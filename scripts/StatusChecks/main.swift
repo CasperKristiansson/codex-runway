@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 @MainActor
 private final class EmptyLoginStore: SavedLoginStore {
@@ -10,7 +11,13 @@ private final class EmptyLoginStore: SavedLoginStore {
 }
 @MainActor
 private final class EmptyRecoveryStore: LoginRecoveryStore {
-    func load() throws -> LoginRecoveryRecord? { nil }
+    var blocked = false
+    var backgroundChecks: [Bool] = []
+    func load() throws -> LoginRecoveryRecord? {
+        backgroundChecks.append(LoginKeychain.background)
+        if blocked { throw LoginSwitchError.keychain(errSecInteractionNotAllowed) }
+        return nil
+    }
     func save(_ record: LoginRecoveryRecord) throws {}
     func clear() throws {}
 }
@@ -26,6 +33,7 @@ private final class RefreshFixture {
     var limitPlanType = "pro"
     var shouldFail = false
     var savedFailure: CodexAppServerError?
+    var denyBackground = false
     var omitQuotaWindow = false
     var profileCalls = 0
     var profileShouldFail = false
@@ -269,26 +277,43 @@ struct StatusChecks {
         bgVault.saved = [SavedLoginProfile(id: "reserve-login", email: reserve.email, accountID: "reserve-id", savedAt: fixture.time),
             SavedLoginProfile(id: "disabled-login", email: disabled.email, accountID: "disabled-id", savedAt: fixture.time)]
         var savedReads: [String] = []
+        var savedBackground: [Bool] = []
+        var syncBackground: [Bool] = []
+        let bgRecovery = EmptyRecoveryStore()
         let bgStore = RunwayStore(defaults: bgDefaults,
             forecastJournal: ForecastJournal(directory: bgRoot.appendingPathComponent("Forecasts")), analyticsEnabled: false,
-            loginSwitcher: CodexLoginSwitcher(home: bgRoot.appendingPathComponent("auth-home"), vault: bgVault, recovery: EmptyRecoveryStore()),
+            loginSwitcher: CodexLoginSwitcher(home: bgRoot.appendingPathComponent("auth-home"), vault: bgVault, recovery: bgRecovery),
             readLoginConfiguration: { CodexLoginConfiguration(storage: "file") }, readSavedUsage: { id, _ in
                 savedReads.append(id)
+                await Task.yield()
+                savedBackground.append(LoginKeychain.background)
+                if fixture.denyBackground && LoginKeychain.background { throw LoginSwitchError.keychain(errSecInteractionNotAllowed) }
                 if let savedFailure = fixture.savedFailure { throw savedFailure }
                 return ActiveCodexAccount(identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: reserve.email, planType: "pro")),
                     rateLimits: RateLimitsReadResponse(accountId: "reserve-id", rateLimits: RateLimitSnapshot(primary: LimitWindow(usedPercent: 10, resetsAt: fixture.time.addingTimeInterval(86400).timeIntervalSince1970), planType: "pro"), rateLimitResetCredits: ResetCredits(availableCount: 0)),
                     benefits: AccountBenefitsUpdate(balance: CreditBalanceSnapshot(balance: "250", unlimited: false, fetchedAt: fixture.time)))
-            }, synchronizeSavedLogin: {}, now: { fixture.time }, readProfile: {
+            }, synchronizeSavedLogin: {
+                syncBackground.append(LoginKeychain.background)
+                if fixture.denyBackground && LoginKeychain.background { throw LoginSwitchError.keychain(errSecInteractionNotAllowed) }
+            }, now: { fixture.time }, readProfile: {
                 ActiveAccountProfile(identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: "current@example.com", planType: "pro")), usage: ProfileUsageResponse(summary: ProfileSummary(), dailyUsageBuckets: []))
             }, readAccount: {
                 ActiveCodexAccount(identity: AccountReadResponse(account: ChatGPTAccount(type: "chatgpt", email: "current@example.com", planType: "pro")),
                     rateLimits: RateLimitsReadResponse(accountId: "current-id", rateLimits: RateLimitSnapshot(primary: LimitWindow(usedPercent: 10, resetsAt: fixture.time.addingTimeInterval(86400).timeIntervalSince1970), planType: "pro"), rateLimitResetCredits: ResetCredits(availableCount: 0)),
                     benefits: AccountBenefitsUpdate(balance: CreditBalanceSnapshot(balance: "500", unlimited: false, fetchedAt: fixture.time)))
             })
-        bgStore.reloadSavedLogins()
+        bgRecovery.blocked = true
+        bgStore.loadSavedLoginsAtLaunch()
+        precondition(bgStore.loginCheckDeferred && bgStore.loginRecoveryPending && bgRecovery.backgroundChecks == [true])
+        let blockedRefresh = await bgStore.refreshActiveAccount()
+        precondition(!blockedRefresh && syncBackground.isEmpty)
+        bgRecovery.blocked = false
         bgStore.startAutomaticRefresh(interval: 0.08)
         try await Task.sleep(for: .milliseconds(350))
         bgStore.stopAutomaticRefresh()
+        precondition(!bgStore.loginCheckDeferred && !bgStore.loginRecoveryPending && bgStore.loginStatusMessage == nil)
+        precondition(bgRecovery.backgroundChecks.allSatisfy { $0 } && savedBackground == [true])
+        precondition(!syncBackground.isEmpty && syncBackground.allSatisfy { $0 })
         precondition(savedReads == ["reserve-login"], "Enabled saved accounts refresh once when due; disabled/recent accounts are skipped")
         precondition(bgStore.accounts.first { $0.id == bgStore.activeAccountID }?.email == "current@example.com", "Background saved reads preserve the active identity")
         let savedReserve = bgStore.accounts.first { $0.id == reserve.id }
@@ -306,6 +331,20 @@ struct StatusChecks {
         fixture.savedFailure = nil
         await bgStore.refreshUsage(accountID: reserve.id)
         precondition(savedReads.count == 4 && bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id] == nil)
+        precondition(savedBackground == [true, false, false, false])
+        let beforeDenial = bgStore.accounts.first { $0.id == reserve.id }
+        fixture.time = fixture.time.addingTimeInterval(1800)
+        fixture.denyBackground = true
+        bgStore.startAutomaticRefresh(interval: 60)
+        try await Task.sleep(for: .milliseconds(350))
+        bgStore.stopAutomaticRefresh()
+        precondition(bgStore.accounts.first { $0.id == reserve.id } == beforeDenial)
+        precondition(bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id]?.contains("Keychain") == true)
+        precondition(bgStore.loginStatusIsError && bgStore.activeAccountID != nil)
+        await bgStore.refreshUsage(accountID: reserve.id)
+        await bgStore.refreshActiveAccount()
+        precondition(savedBackground.last == false && syncBackground.last == false)
+        precondition(bgStore.savedUsageErrors[reserve.id] == nil && bgStore.loginStatusMessage == nil)
         precondition(!FileManager.default.fileExists(atPath: bgRoot.appendingPathComponent("auth-home/auth.json").path), "Background collection must not replace active credentials")
         print("Status and automatic refresh checks passed")
     }

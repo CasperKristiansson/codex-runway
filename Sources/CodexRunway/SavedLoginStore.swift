@@ -2,6 +2,28 @@ import CryptoKit
 import Foundation
 import Security
 
+enum LoginKeychain {
+    // Keep the policy with the task across network waits. Only the synchronous
+    // SecItem call changes Security's process-wide file-keychain UI setting.
+    @TaskLocal static var background = false
+
+    @MainActor
+    static func perform(_ operation: () -> OSStatus) -> OSStatus {
+        guard background else { return operation() }
+        // Existing logins use the legacy macOS file keychain. Data protection
+        // authentication contexts don't control its trusted-app prompts.
+        var allowed = DarwinBoolean(false)
+        let current = SecKeychainGetUserInteractionAllowed(&allowed)
+        guard current == errSecSuccess else { return current }
+        guard allowed.boolValue else { return operation() }
+        let disabled = SecKeychainSetUserInteractionAllowed(false)
+        guard disabled == errSecSuccess else { return disabled }
+        let result = operation()
+        let restored = SecKeychainSetUserInteractionAllowed(true)
+        return restored == errSecSuccess ? result : restored
+    }
+}
+
 struct SavedLoginProfile: Codable, Identifiable, Equatable {
     let id: String
     let email: String
@@ -52,6 +74,8 @@ enum LoginSwitchError: LocalizedError {
         case .unsafeFile: "The Codex credential file or folder is not a safe, private file owned by you. No login was changed."
         case .credentialsChanged: "Codex credentials changed during the operation. Try again with all Codex clients closed."
         case .fileOperationFailed: "The Codex credential file could not be updated."
+        case .keychain(errSecInteractionNotAllowed), .keychain(errSecAuthFailed):
+            "Keychain access needed. Refresh this account manually in Settings."
         case .keychain(let status): "Saved logins could not be accessed in macOS Keychain (\(status))."
         case .missingSavedLogin: "This saved login is unavailable. Save it again after signing in normally."
         case .savedSessionExpired: "Login expired. Choose Reconnect in Runway Settings."
@@ -149,7 +173,7 @@ final class KeychainSavedLoginStore: SavedLoginStore {
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = LoginKeychain.perform { SecItemCopyMatching(query as CFDictionary, &result) }
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess else { throw LoginSwitchError.keychain(status) }
         guard let items = result as? [[String: Any]] else { throw LoginSwitchError.missingSavedLogin }
@@ -162,15 +186,22 @@ final class KeychainSavedLoginStore: SavedLoginStore {
     }
 
     func save(_ login: SavedCodexLogin) throws {
+        // The file keychain can permit replacement even when it denies a
+        // read by a new build. Never take over an inaccessible item on a timer.
+        if LoginKeychain.background {
+            let existing = try load(id: login.profile.id)
+            guard existing.credentials != login.credentials else { return }
+        }
         let attributes: [String: Any] = [
             kSecValueData as String: login.credentials,
             kSecAttrGeneric as String: try JSONEncoder().encode(login.profile),
             kSecAttrLabel as String: "Codex Runway · \(login.profile.email)",
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
-        let status = SecItemUpdate(query(id: login.profile.id) as CFDictionary, attributes as CFDictionary)
+        let status = LoginKeychain.perform { SecItemUpdate(query(id: login.profile.id) as CFDictionary, attributes as CFDictionary) }
         if status == errSecItemNotFound {
-            let added = SecItemAdd(query(id: login.profile.id).merging(attributes) { _, new in new } as CFDictionary, nil)
+            guard !LoginKeychain.background else { throw LoginSwitchError.missingSavedLogin }
+            let added = LoginKeychain.perform { SecItemAdd(query(id: login.profile.id).merging(attributes) { _, new in new } as CFDictionary, nil) }
             guard added == errSecSuccess else { throw LoginSwitchError.keychain(added) }
         } else if status != errSecSuccess { throw LoginSwitchError.keychain(status) }
     }
@@ -181,7 +212,7 @@ final class KeychainSavedLoginStore: SavedLoginStore {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = LoginKeychain.perform { SecItemCopyMatching(query as CFDictionary, &result) }
         if status == errSecItemNotFound { throw LoginSwitchError.missingSavedLogin }
         guard status == errSecSuccess else { throw LoginSwitchError.keychain(status) }
         guard let item = result as? [String: Any], let credentials = item[kSecValueData as String] as? Data,
@@ -193,7 +224,7 @@ final class KeychainSavedLoginStore: SavedLoginStore {
     }
 
     func remove(id: String) throws {
-        let status = SecItemDelete(query(id: id) as CFDictionary)
+        let status = LoginKeychain.perform { SecItemDelete(query(id: id) as CFDictionary) }
         guard status == errSecSuccess || status == errSecItemNotFound else { throw LoginSwitchError.keychain(status) }
     }
 }

@@ -31,7 +31,7 @@ final class KeychainLoginRecoveryStore: LoginRecoveryStore {
         var query = query
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = LoginKeychain.perform { SecItemCopyMatching(query as CFDictionary, &result) }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw LoginSwitchError.keychain(status) }
         guard let data = result as? Data, data.count <= 2_097_152,
@@ -44,14 +44,14 @@ final class KeychainLoginRecoveryStore: LoginRecoveryStore {
         let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(record),
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecAttrLabel as String: "Codex Runway · interrupted switch recovery"]
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let status = LoginKeychain.perform { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) }
         if status == errSecItemNotFound {
-            let added = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+            let added = LoginKeychain.perform { SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil) }
             guard added == errSecSuccess else { throw LoginSwitchError.keychain(added) }
         } else if status != errSecSuccess { throw LoginSwitchError.keychain(status) }
     }
     func clear() throws {
-        let status = SecItemDelete(query as CFDictionary)
+        let status = LoginKeychain.perform { SecItemDelete(query as CFDictionary) }
         guard status == errSecSuccess || status == errSecItemNotFound else { throw LoginSwitchError.keychain(status) }
     }
 }

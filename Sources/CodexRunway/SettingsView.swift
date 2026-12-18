@@ -57,7 +57,7 @@ struct SettingsView: View {
                         Button("Cancel") { store.cancelLoginOperation() }
                     }
                     if store.loginRecoveryPending {
-                        Button("Recover Switch") { Task { await store.recoverLogin() } }
+                        Button(store.loginCheckDeferred ? "Reload Logins" : "Recover Switch") { Task { await store.recoverLogin() } }
                             .disabled(store.loginActionsDisabled)
                     }
                     Button("Add Account…") { Task { await store.addLogin() } }
