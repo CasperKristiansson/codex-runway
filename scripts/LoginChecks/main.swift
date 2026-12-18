@@ -704,6 +704,74 @@ struct LoginChecks {
             }
         }
 
+        // Each discovery retry needs a new process but must keep the same home.
+        // The synthetic server never opens credentials or contacts a backend.
+        let routingServer = root.appendingPathComponent("synthetic-routing-server")
+        for (scenario, launches) in [("active", 2), ("profile", 2), ("persistent", 3),
+                                     ("changed", 2), ("revoked", 1), ("cancel", 1)] {
+            let log = root.appendingPathComponent("attempts-\(scenario)")
+            let script = """
+            #!/usr/bin/python3
+            import json, os, sys
+            scenario = '\(scenario)'
+            with open(\(String(reflecting: log.path)), 'a+') as log:
+                log.seek(0)
+                attempt = len(log.readlines()) + 1
+                print(attempt, file=log)
+            if scenario == 'profile':
+                assert os.environ['CODEX_HOME'] == \(String(reflecting: root.path))
+                assert 'cli_auth_credentials_store="file"' in sys.argv
+            for line in sys.stdin:
+                q = json.loads(line)
+                if 'id' not in q: continue
+                method = q['method']
+                reply = {'id': q['id']}
+                if method == 'initialize':
+                    if scenario == 'profile': assert q['params']['capabilities']['experimentalApi']
+                    reply['result'] = {}
+                elif method == 'account/read':
+                    assert not q['params']['refreshToken']
+                    email = 'other@example.com' if scenario == 'changed' and attempt > 1 else 'first@example.com'
+                    reply['result'] = {'account': {'type': 'chatgpt', 'email': email}}
+                    if scenario == 'active' and attempt == 1:
+                        reply = {'id': q['id'], 'error': {'message': 'workspace routing discovery failed'}}
+                elif scenario == 'revoked':
+                    reply['error'] = {'message': 'workspace routing discovery failed', 'data': {'code': 'token_revoked'}}
+                elif scenario == 'persistent' or attempt == 1:
+                    message = 'timed out' if scenario == 'profile' else 'failed'
+                    reply['error'] = {'message': 'Codex: workspace routing discovery ' + message}
+                elif method == 'account/usage/read':
+                    reply['result'] = {'summary': {'lifetimeTokens': 42}}
+                else:
+                    assert method == 'account/rateLimits/read'
+                    reply['result'] = {'rateLimits': {'primary': {'usedPercent': 32}}}
+                print(json.dumps(reply), flush=True)
+            """
+            try Data(script.utf8).write(to: routingServer)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: routingServer.path)
+            do {
+                if scenario == "profile" {
+                    let result = try await client.readActiveProfile(executablePath: routingServer.path, home: root, configuration: config)
+                    precondition(result.usage.summary.lifetimeTokens == 42)
+                } else if scenario == "cancel" {
+                    let task = Task { try await client.readActiveAccount(executablePath: routingServer.path) }
+                    for _ in 0..<100 where !fm.fileExists(atPath: log.path) { try await Task.sleep(for: .milliseconds(10)) }
+                    try await Task.sleep(for: .milliseconds(100))
+                    task.cancel()
+                    _ = try await task.value
+                    preconditionFailure("Cancelled discovery must not restart")
+                } else {
+                    let result = try await client.readActiveAccount(executablePath: routingServer.path)
+                    precondition(scenario == "active" && result.rateLimits.rateLimits.primary?.usedPercent == 32)
+                }
+            } catch CodexAppServerError.workspaceRoutingUnavailable where scenario == "persistent" {
+            } catch CodexAppServerError.invalidResponse where scenario == "changed" {
+            } catch CodexAppServerError.authenticationExpired where scenario == "revoked" {
+            } catch is CancellationError where scenario == "cancel" {}
+            try check(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count == launches)
+        }
+        print("Workspace routing recovery checks passed")
+
         if ProcessInfo.processInfo.environment["RUNWAY_KEYCHAIN_CHECK"] == "1" {
             // Disposable service scope; never enumerate the real Codex home.
             let keychain = KeychainSavedLoginStore(home: root)

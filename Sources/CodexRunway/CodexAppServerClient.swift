@@ -137,6 +137,7 @@ enum CodexAppServerError: LocalizedError {
     case quotaWindowUnavailable
     case authenticationExpired
     case unauthorized
+    case workspaceRoutingUnavailable
     case server(String)
 
     var errorDescription: String? {
@@ -151,6 +152,8 @@ enum CodexAppServerError: LocalizedError {
             return "This Codex login has expired or was revoked. Sign in again."
         case .unauthorized:
             return "Codex rejected the request (401). Try refreshing again. If this continues, sign in again."
+        case .workspaceRoutingUnavailable:
+            return "Codex could not connect to this workspace. Saved readings are unchanged. Try refreshing again shortly."
         case .server(let message):
             return message
         }
@@ -260,72 +263,82 @@ actor CodexAppServerClient {
         return identity
     }
 
-    /// Routine reads let Codex renew credentials when due. Only an ambiguous
-    /// rejection of a saved account warrants one explicit refresh and retry.
-    private func readUsage(method: String, isolated: Bool) async throws -> (AccountReadResponse, Data) {
-        func identity(refresh: Bool) async throws -> AccountReadResponse {
+    /// Restart only the read-only App Server session. Keep the same home, identity
+    /// and single saved-login renewal budget across all discovery attempts.
+    private func readUsage<T: Sendable>(
+        method: String, executablePath: String?, home: URL?, configuration: CodexLoginConfiguration?,
+        decode: @Sendable (AccountReadResponse, Data) async throws -> T
+    ) async throws -> T {
+        let profile = method == "account/usage/read"
+        var expected: AccountReadResponse?
+        var renewed = false
+        var delays = [Duration.seconds(2), .seconds(6)].makeIterator()
+
+        func identity(refresh: Bool = false) async throws -> AccountReadResponse {
             try JSONDecoder().decode(AccountReadResponse.self,
                 from: await request(method: "account/read", params: ["refreshToken": refresh]))
         }
         func read() async throws -> Data {
-            try await request(method: method, params: method == "account/usage/read" ? [:] : nil)
+            try await request(method: method, params: profile ? [:] : nil)
         }
-        let before = try await identity(refresh: false)
-        do {
-            return (before, try await read())
-        } catch CodexAppServerError.unauthorized where isolated {
-            guard before.account?.type == "chatgpt", before.account?.email?.isEmpty == false,
-                  try await identity(refresh: true) == before else {
-                throw CodexAppServerError.invalidResponse
+
+        while true {
+            try Task.checkCancellation()
+            do {
+                try start(executablePath: executablePath, home: home, configuration: configuration)
+                defer { stop() }
+                var params: [String: Any] = ["clientInfo": ["name": "codex-runway", "version": "0.1.0"]]
+                if profile { params["capabilities"] = ["experimentalApi": true] }
+                _ = try await request(method: "initialize", params: params)
+                notify(method: "initialized")
+
+                let before = try await identity()
+                if let expected, expected != before { throw CodexAppServerError.invalidResponse }
+                expected = before
+                let data: Data
+                do {
+                    data = try await read()
+                } catch CodexAppServerError.unauthorized where home != nil && !renewed {
+                    renewed = true
+                    guard before.account?.type == "chatgpt", before.account?.email?.isEmpty == false,
+                          try await identity(refresh: true) == before else {
+                        throw CodexAppServerError.invalidResponse
+                    }
+                    data = try await read()
+                }
+                let result = try await decode(before, data)
+                guard try await identity() == before else {
+                    throw CodexAppServerError.server("Account changed during usage refresh. Try again.")
+                }
+                return result
+            } catch CodexAppServerError.workspaceRoutingUnavailable {
+                guard let delay = delays.next() else { throw CodexAppServerError.workspaceRoutingUnavailable }
+                try await Task.sleep(for: delay)
             }
-            return (before, try await read())
         }
     }
 
     func readActiveProfile(executablePath: String? = nil, home: URL? = nil,
                            configuration: CodexLoginConfiguration? = nil) async throws -> ActiveAccountProfile {
-        try start(executablePath: executablePath, home: home, configuration: configuration)
-        defer { stop() }
-        _ = try await request(method: "initialize", params: [
-            "clientInfo": ["name": "codex-runway", "version": "0.1.0"],
-            "capabilities": ["experimentalApi": true]
-        ])
-        notify(method: "initialized")
-        let (before, data) = try await readUsage(method: "account/usage/read", isolated: home != nil)
-        let usage = try JSONDecoder().decode(ProfileUsageResponse.self, from: data)
-        let after = try JSONDecoder().decode(AccountReadResponse.self,
-            from: await request(method: "account/read", params: ["refreshToken": false]))
-        guard before == after, before.account?.email?.isEmpty == false else {
-            throw CodexAppServerError.server("Account changed during profile refresh. Try again.")
+        try await readUsage(method: "account/usage/read", executablePath: executablePath,
+                            home: home, configuration: configuration) { identity, data in
+            guard identity.account?.email?.isEmpty == false else { throw CodexAppServerError.invalidResponse }
+            let usage = try JSONDecoder().decode(ProfileUsageResponse.self, from: data)
+            return ActiveAccountProfile(identity: identity, usage: usage)
         }
-        return ActiveAccountProfile(identity: before, usage: usage)
     }
 
     func readActiveAccount(executablePath: String? = nil, home: URL? = nil,
                            configuration: CodexLoginConfiguration? = nil) async throws -> ActiveCodexAccount {
-        try start(executablePath: executablePath, home: home, configuration: configuration)
-        defer { stop() }
-
-        let initialization = try await request(
-            method: "initialize",
-            params: ["clientInfo": ["name": "codex-runway", "version": "0.1.0"]]
-        )
-        guard !initialization.isEmpty else { throw CodexAppServerError.invalidResponse }
-        notify(method: "initialized")
-        let (identity, rateLimitData) = try await readUsage(method: "account/rateLimits/read", isolated: home != nil)
-        let limits = try JSONDecoder().decode(RateLimitsReadResponse.self, from: rateLimitData)
-        let benefits: AccountBenefitsUpdate
-        if let accountID = limits.accountId {
-            benefits = await AccountBenefitsClient.fetch(home: home ?? CodexAuthFile.defaultHome, accountID: accountID)
-        } else { benefits = AccountBenefitsUpdate(failed: true) }
-        let after = try JSONDecoder().decode(AccountReadResponse.self,
-            from: await request(method: "account/read", params: ["refreshToken": false]))
-        guard identity == after else { throw CodexAppServerError.server("Account changed during usage refresh. Try again.") }
-        return ActiveCodexAccount(
-            identity: identity,
-            rateLimits: limits,
-            benefits: benefits
-        )
+        try await readUsage(method: "account/rateLimits/read", executablePath: executablePath,
+                            home: home, configuration: configuration) { identity, data in
+            let limits = try JSONDecoder().decode(RateLimitsReadResponse.self, from: data)
+            let benefits: AccountBenefitsUpdate
+            if let accountID = limits.accountId {
+                benefits = await AccountBenefitsClient.fetch(home: home ?? CodexAuthFile.defaultHome, accountID: accountID)
+            } else { benefits = AccountBenefitsUpdate(failed: true) }
+            return ActiveCodexAccount(identity: identity, rateLimits: limits, benefits: benefits)
+        }
     }
 
     /// Reads task metadata from the local App Server. The Analytics backend
@@ -533,6 +546,9 @@ actor CodexAppServerClient {
                 continuation.resume(throwing: CodexAppServerError.authenticationExpired)
             } else if normalized.contains("401 unauthorized") || error["code"] as? Int == 401 || details?["status"] as? Int == 401 {
                 continuation.resume(throwing: CodexAppServerError.unauthorized)
+            } else if normalized.contains("workspace routing discovery failed")
+                        || normalized.contains("workspace routing discovery timed out") {
+                continuation.resume(throwing: CodexAppServerError.workspaceRoutingUnavailable)
             } else {
                 continuation.resume(throwing: CodexAppServerError.server(message))
             }
