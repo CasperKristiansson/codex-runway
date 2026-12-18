@@ -49,15 +49,26 @@ struct AccountProfile: Codable, Equatable {
             fetchedAt: now, hasDailyData: response.dailyUsageBuckets != nil || previous?.hasDailyData == true)
     }
 
-    static func combined(_ profiles: [AccountProfile], now: Date) -> AccountProfile? {
-        guard !profiles.isEmpty else { return nil }
+    static func dailyTotals(_ profiles: [AccountProfile], from start: Date, through end: Date) -> [String: Int64] {
         var days: [String: Int64] = [:]
-        let cutoff = ProfileCalendar.key(HistoryRetention.cutoff(now: now))
+        let cutoff = ProfileCalendar.key(start)
+        let last = ProfileCalendar.key(end)
         for profile in profiles {
-            for day in profile.dailyUsageBuckets where day.startDate >= cutoff && day.startDate <= ProfileCalendar.key(now) {
+            for day in profile.dailyUsageBuckets where day.startDate >= cutoff && day.startDate <= last {
                 days[day.startDate, default: 0] += day.tokens
             }
         }
+        return days
+    }
+
+    static func lifetimeTotal(_ profiles: [AccountProfile]) -> Int64? {
+        let totals = profiles.compactMap(\.summary.lifetimeTokens)
+        return !profiles.isEmpty && totals.count == profiles.count ? totals.reduce(0, +) : nil
+    }
+
+    static func combined(_ profiles: [AccountProfile], now: Date) -> AccountProfile? {
+        guard !profiles.isEmpty else { return nil }
+        let days = dailyTotals(profiles, from: HistoryRetention.cutoff(now: now), through: now)
         let buckets = days.map { ProfileDay(startDate: $0.key, tokens: $0.value) }.sorted { $0.startDate < $1.startDate }
         let activeDates = buckets.filter { $0.tokens > 0 }.compactMap { ProfileCalendar.date($0.startDate) }
         var longest: Int64 = 0, run: Int64 = 0
@@ -72,13 +83,56 @@ struct AccountProfile: Codable, Equatable {
         let current = last.map { today.timeIntervalSince($0) <= 86_400 ? run : 0 } ?? 0
         let completeDaily = profiles.allSatisfy(\.hasDailyData)
         let summary = ProfileSummary(
-            lifetimeTokens: profiles.allSatisfy { $0.summary.lifetimeTokens != nil } ? profiles.reduce(0) { $0 + ($1.summary.lifetimeTokens ?? 0) } : nil,
+            lifetimeTokens: lifetimeTotal(profiles),
             peakDailyTokens: completeDaily ? buckets.map(\.tokens).max() ?? 0 : nil,
             longestRunningTurnSec: profiles.allSatisfy { $0.summary.longestRunningTurnSec != nil } ? profiles.compactMap { $0.summary.longestRunningTurnSec }.max() : nil,
             currentStreakDays: completeDaily ? current : nil,
             longestStreakDays: completeDaily ? longest : nil)
         return AccountProfile(summary: summary, dailyUsageBuckets: buckets,
             fetchedAt: profiles.map(\.fetchedAt).min()!, hasDailyData: completeDaily)
+    }
+}
+
+/// Like History, weeks in the grid start on Sunday and all dates are UTC.
+struct MenuTokenUsage {
+    struct Day {
+        let date: Date
+        let tokens: Int64?
+    }
+
+    let days: [Day]
+    let weekStart: Date
+    let monthStart: Date
+    let cutoff: Date
+    let weekly: Int64?
+    let monthly: Int64?
+    let lifetime: Int64?
+
+    init(profiles: [AccountProfile], now: Date) {
+        let calendar = ProfileCalendar.calendar
+        let today = calendar.startOfDay(for: now)
+        // The two newest buckets can be incomplete even when they have nonzero counts.
+        let end = calendar.date(byAdding: .day, value: -2, to: today)!
+        cutoff = end
+        weekStart = calendar.date(byAdding: .day, value: -6, to: end)!
+        monthStart = calendar.dateInterval(of: .month, for: end)!.start
+        lifetime = AccountProfile.lifetimeTotal(profiles)
+
+        let offset = 12 * 7 + calendar.component(.weekday, from: today) - 1
+        let first = calendar.date(byAdding: .day, value: -offset, to: today)!
+        let totals = AccountProfile.dailyTotals(profiles, from: first, through: end)
+        let hasDailyData = profiles.allSatisfy(\.hasDailyData)
+        let grid = (0...offset).map { index -> Day in
+            let date = calendar.date(byAdding: .day, value: index, to: first)!
+            return Day(date: date, tokens: hasDailyData ? totals[ProfileCalendar.key(date)] : nil)
+        }
+        days = grid
+        func total(since start: Date) -> Int64? {
+            let values = grid.lazy.filter { $0.date >= start }.compactMap(\.tokens)
+            return values.isEmpty ? nil : values.reduce(0, +)
+        }
+        weekly = total(since: weekStart)
+        monthly = total(since: monthStart)
     }
 }
 

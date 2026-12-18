@@ -41,6 +41,35 @@ struct ProfileChecks {
         let encoded = try JSONEncoder().encode(merged)
         let restored = try JSONDecoder().decode(AccountProfile.self, from: encoded)
         precondition(restored == merged)
+        checkMenuTokens()
         print("Profile checks passed: schema, formatting, six-hour freshness, merging, one-year retention, aggregation, and persistence")
+    }
+
+    static func checkMenuTokens() {
+        let now = ProfileCalendar.date("2027-01-02")!.addingTimeInterval(86_399)
+        func profile(_ entries: [(String, Int64)]) -> AccountProfile {
+            AccountProfile(summary: ProfileSummary(lifetimeTokens: 9_000),
+                dailyUsageBuckets: entries.map { ProfileDay(startDate: $0.0, tokens: $0.1) },
+                fetchedAt: now, hasDailyData: true)
+        }
+        let first = profile([("2026-11-30", 500), ("2026-12-01", 100), ("2026-12-24", 50),
+                             ("2026-12-25", 10), ("2026-12-31", 20), ("2027-01-01", 700), ("2027-01-02", 800)])
+        let second = profile([("2026-12-31", 5)])
+        let usage = MenuTokenUsage(profiles: [first, second], now: now)
+        precondition(ProfileCalendar.key(usage.cutoff) == "2026-12-31")
+        precondition(ProfileCalendar.key(usage.weekStart) == "2026-12-25")
+        precondition(ProfileCalendar.key(usage.monthStart) == "2026-12-01")
+        precondition(usage.weekly == 35 && usage.monthly == 185 && usage.lifetime == 18_000)
+        precondition(usage.days.count == 91 && usage.days.dropLast(2).last?.tokens == 25)
+        precondition(usage.days.suffix(2).allSatisfy { $0.tokens == nil })
+        let next = MenuTokenUsage(profiles: [first, second], now: now.addingTimeInterval(1))
+        precondition(next.days.count == 85 && next.weekly == 725 && next.monthly == 700)
+        let leap = MenuTokenUsage(profiles: [profile([("2028-02-29", 0)])], now: ProfileCalendar.date("2028-03-02")!)
+        precondition(leap.weekly == 0 && leap.monthly == 0)
+        let absent = MenuTokenUsage(profiles: [profile([])], now: now)
+        precondition(absent.weekly == nil && absent.monthly == nil)
+        let missing = AccountProfile(summary: ProfileSummary(), dailyUsageBuckets: [], fetchedAt: now, hasDailyData: false)
+        let partial = MenuTokenUsage(profiles: [first, missing], now: now)
+        precondition(partial.weekly == nil && partial.monthly == nil && partial.lifetime == nil)
     }
 }

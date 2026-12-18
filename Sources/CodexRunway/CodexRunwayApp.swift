@@ -49,6 +49,11 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
 
+            let profiles = store.historyAccounts().compactMap(\.profile)
+            if !profiles.isEmpty {
+                MenuTokenCard(profiles: profiles)
+            }
+
             if !store.dashboardAccounts.isEmpty {
                 CapacityGraphView()
             }
