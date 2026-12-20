@@ -9,4 +9,4 @@ files=()
 for source in $sources; do files+=("Sources/CodexRunway/$source.swift"); done
 swiftc -swift-version 6 -parse-as-library $files scripts/BridgeChecks/main.swift -o "$build_dir/bridge-checks"
 "$build_dir/bridge-checks" "${1:-/private/tmp/runway-hub-fixture.json}"
-(cd hub && npm test)
+(cd hub && pnpm test)

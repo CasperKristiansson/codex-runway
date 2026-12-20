@@ -1,0 +1,9 @@
+packages:
+  - .
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true
+minimumReleaseAgeIgnoreMissingTime: false
+strictDepBuilds: true
+ignoreScripts: true
+blockExoticSubdeps: true
+saveExact: true

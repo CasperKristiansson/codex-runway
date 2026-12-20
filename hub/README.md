@@ -43,7 +43,7 @@ The last 32 operation receipts are persisted in native preferences, excluded fro
 ## Development and validation
 
 ```zsh
-(cd hub && npm ci --ignore-scripts && npm run build)
+(cd hub && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
 ./scripts/test.sh
 ./scripts/test-hub.sh
 python3 hub/server.py --http --fixture /private/tmp/runway-hub-fixture.json
