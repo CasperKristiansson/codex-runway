@@ -320,9 +320,11 @@ struct StatusChecks {
         fixture.savedFailure = .unauthorized
         await bgStore.refreshUsage(accountID: reserve.id)
         precondition(bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id] != nil)
+        precondition(bgStore.savedUsageNotice(for: reserve) == "Refresh failed")
         fixture.savedFailure = .authenticationExpired
         await bgStore.refreshUsage(accountID: reserve.id)
         precondition(bgStore.savedLoginsNeedingSignIn == ["reserve-login"])
+        precondition(bgStore.savedUsageNotice(for: reserve) == "Reconnect in Settings")
         fixture.time = fixture.time.addingTimeInterval(1800)
         bgStore.startAutomaticRefresh(interval: 0.08)
         try await Task.sleep(for: .milliseconds(350))
@@ -331,6 +333,7 @@ struct StatusChecks {
         fixture.savedFailure = nil
         await bgStore.refreshUsage(accountID: reserve.id)
         precondition(savedReads.count == 4 && bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id] == nil)
+        precondition(bgStore.savedUsageNotice(for: reserve) == nil)
         precondition(savedBackground == [true, false, false, false])
         let beforeDenial = bgStore.accounts.first { $0.id == reserve.id }
         fixture.time = fixture.time.addingTimeInterval(1800)
@@ -340,10 +343,12 @@ struct StatusChecks {
         bgStore.stopAutomaticRefresh()
         precondition(bgStore.accounts.first { $0.id == reserve.id } == beforeDenial)
         precondition(bgStore.savedLoginsNeedingSignIn.isEmpty && bgStore.savedUsageErrors[reserve.id]?.contains("Keychain") == true)
+        precondition(bgStore.savedUsageNotice(for: reserve) == "Keychain access needed")
         precondition(bgStore.loginStatusIsError && bgStore.activeAccountID != nil)
         await bgStore.refreshUsage(accountID: reserve.id)
         await bgStore.refreshActiveAccount()
         precondition(savedBackground.last == false && syncBackground.last == false)
+        precondition(bgStore.savedUsageNotice(for: reserve) == nil)
         precondition(bgStore.savedUsageErrors[reserve.id] == nil && bgStore.loginStatusMessage == nil)
         precondition(!FileManager.default.fileExists(atPath: bgRoot.appendingPathComponent("auth-home/auth.json").path), "Background collection must not replace active credentials")
         print("Status and automatic refresh checks passed")

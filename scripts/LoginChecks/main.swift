@@ -791,6 +791,7 @@ struct LoginChecks {
         // The synthetic server never opens credentials or contacts a backend.
         let routingServer = root.appendingPathComponent("synthetic-routing-server")
         for (scenario, launches) in [("active", 2), ("profile", 2), ("persistent", 3),
+                                     ("switchGap", 2), ("signedOut", 1), ("stillSignedOut", 2),
                                      ("changed", 2), ("revoked", 1), ("cancel", 1)] {
             let log = root.appendingPathComponent("attempts-\(scenario)")
             let script = """
@@ -816,8 +817,12 @@ struct LoginChecks {
                     assert not q['params']['refreshToken']
                     email = 'other@example.com' if scenario == 'changed' and attempt > 1 else 'first@example.com'
                     reply['result'] = {'account': {'type': 'chatgpt', 'email': email}}
+                    if scenario in ('signedOut', 'stillSignedOut') or (scenario == 'switchGap' and attempt == 1):
+                        reply['result'] = {'account': None}
                     if scenario == 'active' and attempt == 1:
                         reply = {'id': q['id'], 'error': {'message': 'workspace routing discovery failed'}}
+                elif scenario in ('signedOut', 'stillSignedOut') or (scenario == 'switchGap' and attempt == 1):
+                    raise RuntimeError('No usage request allowed without an identity')
                 elif scenario == 'revoked':
                     reply['error'] = {'message': 'workspace routing discovery failed', 'data': {'code': 'token_revoked'}}
                 elif scenario == 'persistent' or attempt == 1:
@@ -844,9 +849,12 @@ struct LoginChecks {
                     _ = try await task.value
                     preconditionFailure("Cancelled discovery must not restart")
                 } else {
-                    let result = try await client.readActiveAccount(executablePath: routingServer.path)
-                    precondition(scenario == "active" && result.rateLimits.rateLimits.primary?.usedPercent == 32)
+                    let result = try await LoginKeychain.$background.withValue(["switchGap", "stillSignedOut"].contains(scenario)) {
+                        try await client.readActiveAccount(executablePath: routingServer.path)
+                    }
+                    precondition(["active", "switchGap"].contains(scenario) && result.rateLimits.rateLimits.primary?.usedPercent == 32)
                 }
+            } catch CodexAppServerError.noActiveAccount where scenario == "signedOut" || scenario == "stillSignedOut" {
             } catch CodexAppServerError.workspaceRoutingUnavailable where scenario == "persistent" {
             } catch CodexAppServerError.invalidResponse where scenario == "changed" {
             } catch CodexAppServerError.authenticationExpired where scenario == "revoked" {

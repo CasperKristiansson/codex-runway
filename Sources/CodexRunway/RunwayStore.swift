@@ -1,6 +1,51 @@
 import Foundation
 import SwiftUI
 import AppKit
+import OSLog
+
+// Keep raw server messages out of the system log and the compact menu row.
+private struct UsageFailure {
+    enum Reason: String {
+        case reconnect, keychain, unauthorized, workspace, missingWindow, noActiveAccount, other
+        var title: String {
+            switch self {
+            case .reconnect: "Reconnect in Settings"
+            case .keychain: "Keychain access needed"
+            case .workspace: "Workspace unavailable"
+            case .missingWindow: "Usage unavailable"
+            case .noActiveAccount: "Finish signing in"
+            case .unauthorized, .other: "Refresh failed"
+            }
+        }
+    }
+
+    let message: String
+    let reason: Reason
+
+    init(_ message: String) {
+        self.message = message
+        reason = .other
+    }
+
+    init(_ error: Error) {
+        message = error.localizedDescription
+        reason = switch error {
+        case LoginSwitchError.savedSessionExpired, CodexAppServerError.authenticationExpired: .reconnect
+        case LoginSwitchError.keychain: .keychain
+        case CodexAppServerError.unauthorized: .unauthorized
+        case CodexAppServerError.workspaceRoutingUnavailable: .workspace
+        case CodexAppServerError.quotaWindowUnavailable: .missingWindow
+        case CodexAppServerError.noActiveAccount: .noActiveAccount
+        default: .other
+        }
+    }
+
+    func log(saved: Bool) {
+        let trigger = LoginKeychain.background ? "background" : "manual"
+        let source = saved ? "saved" : "active"
+        Logger.runwayRefresh.error("\(trigger, privacy: .public) \(source, privacy: .public) usage refresh failed (\(reason.rawValue, privacy: .public))")
+    }
+}
 
 @MainActor
 final class RunwayStore: ObservableObject {
@@ -18,7 +63,14 @@ final class RunwayStore: ObservableObject {
     @Published private(set) var savedLoginsNeedingSignIn: Set<String> = []
     @Published private(set) var isManagingLogin = false
     @Published private(set) var refreshingSavedAccountID: UUID?
-    @Published private(set) var savedUsageErrors: [UUID: String] = [:]
+    @Published private var savedUsageFailures: [UUID: UsageFailure] = [:]
+    var savedUsageErrors: [UUID: String] { savedUsageFailures.mapValues(\.message) }
+
+    func savedUsageNotice(for account: CodexAccount) -> String? {
+        guard refreshingSavedAccountID != account.id, let login = savedLogin(for: account) else { return nil }
+        if savedLoginsNeedingSignIn.contains(login.id) { return UsageFailure.Reason.reconnect.title }
+        return savedUsageFailures[account.id]?.reason.title
+    }
     @Published private(set) var loginStatusMessage: String?
     @Published private(set) var loginStatusIsError = false
     private(set) var loginActionHelp: String?
@@ -267,7 +319,7 @@ final class RunwayStore: ObservableObject {
                     self.activeAccountID = self.accounts[index].id
                     self.refreshError = nil
                     if !self.appendUsage(usage, index: index) {
-                        self.savedUsageErrors[self.accounts[index].id] = CodexAppServerError.quotaWindowUnavailable.localizedDescription
+                        self.savedUsageFailures[self.accounts[index].id] = UsageFailure(CodexAppServerError.quotaWindowUnavailable)
                     }
                 } else {
                     self.selectLoginProfile(profile)
@@ -402,8 +454,8 @@ final class RunwayStore: ObservableObject {
     private func clearSavedLoginFailure(_ login: SavedLoginProfile) {
         savedLoginsNeedingSignIn.remove(login.id)
         for account in accounts where matches(account, login: login) {
-            if savedUsageErrors[account.id] == LoginSwitchError.savedSessionExpired.localizedDescription {
-                savedUsageErrors[account.id] = nil
+            if savedUsageFailures[account.id]?.reason == .reconnect {
+                savedUsageFailures[account.id] = nil
             }
         }
     }
@@ -573,6 +625,7 @@ final class RunwayStore: ObservableObject {
             }
             return refreshed
         } catch {
+            UsageFailure(error).log(saved: false)
             if case CodexAppServerError.authenticationExpired = error,
                let current = savedLogins.first(where: { (try? loginSwitcher.isCurrent($0)) == true }) {
                 savedLoginsNeedingSignIn.insert(current.id)
@@ -608,15 +661,15 @@ final class RunwayStore: ObservableObject {
     func refreshUsage(accountID: UUID) async {
         guard !loginActionsDisabled, !loginRecoveryPending,
               let account = accounts.first(where: { $0.id == accountID }) else { return }
-        savedUsageErrors[accountID] = nil
+        savedUsageFailures[accountID] = nil
         guard let login = savedLogin(for: account) else {
-            savedUsageErrors[accountID] = "Save this account’s login in Settings to refresh its usage."
+            savedUsageFailures[accountID] = UsageFailure("Save this account’s login in Settings to refresh its usage.")
             return
         }
         do {
             if try loginSwitcher.isCurrent(login) {
                 let succeeded = await refreshActiveAccount()
-                if !succeeded { savedUsageErrors[accountID] = refreshError ?? "Usage could not be refreshed." }
+                if !succeeded { savedUsageFailures[accountID] = UsageFailure(refreshError ?? "Usage could not be refreshed.") }
                 return
             }
             refreshingSavedAccountID = accountID
@@ -634,9 +687,11 @@ final class RunwayStore: ObservableObject {
             // The identity became active between preflight and isolated setup.
             refreshingSavedAccountID = nil
             let succeeded = await refreshActiveAccount()
-            if !succeeded { savedUsageErrors[accountID] = refreshError ?? "Usage could not be refreshed." }
+            if !succeeded { savedUsageFailures[accountID] = UsageFailure(refreshError ?? "Usage could not be refreshed.") }
         } catch {
-            savedUsageErrors[accountID] = error.localizedDescription
+            let failure = UsageFailure(error)
+            failure.log(saved: true)
+            savedUsageFailures[accountID] = failure
         }
     }
 
@@ -661,7 +716,7 @@ final class RunwayStore: ObservableObject {
             save()
             return false
         }
-        savedUsageErrors[accounts[index].id] = nil
+        savedUsageFailures[accounts[index].id] = nil
         var snapshot = UsageSnapshot(
             capturedAt: now(),
             usedPercent: primary.usedPercent,

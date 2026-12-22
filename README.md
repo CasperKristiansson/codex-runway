@@ -78,6 +78,8 @@ The build script creates an ad-hoc-signed local app bundle in `dist/`.
 
 ## Manual usage refresh
 
+The menu keeps the refresh arrow available after a failed check and shows the reason beside it. The timestamp still refers to the last successful reading. For **Keychain access needed**, refresh the row manually and review the macOS prompt. For **Reconnect in Settings**, open Settings → Accounts and choose Reconnect for that saved login. Runway logs failure categories without account identifiers or server messages. If a background quota check finds no active account during a desktop sign-in, it waits ten seconds and checks once more before reporting the missing account.
+
 If Codex workspace routing discovery fails or times out during a quota or History read, Runway starts a fresh local App Server after 2 seconds and again after 6 more seconds if needed. This works for the signed-in account and isolated saved accounts. A persistent failure leaves the last successful reading in place. The normal 15-minute polling schedule continues.
 
 Routine quota and History reads let Codex renew the login when needed. If a saved account gets a generic HTTP 401 on a usage request, Runway asks Codex to refresh once, checks that the account still matches, and retries once. A repeated 401 leaves the previous reading in place. Explicit revocation or refresh-token failure codes trigger “Sign-in required” and pause automatic polling for that login until a successful manual check, a new sign-in, or a Runway restart.

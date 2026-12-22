@@ -228,6 +228,7 @@ private struct FooterButtonStyle: ButtonStyle {
 }
 
 private struct AccountCard: View {
+    @EnvironmentObject private var store: RunwayStore
     let account: CodexAccount
     let isActive: Bool
 
@@ -258,6 +259,13 @@ private struct AccountCard: View {
                             .fontWeight(.medium)
                             .fixedSize()
                     } else {
+                        if let notice = store.savedUsageNotice(for: account) {
+                            Text(notice)
+                                .fontWeight(.medium)
+                                .foregroundStyle(Color(red: 0.62, green: 0.30, blue: 0.02))
+                                .fixedSize()
+                                .help(store.savedUsageErrors[account.id] ?? notice)
+                        }
                         SavedUsageRefreshButton(account: account, iconOnly: true)
                             .frame(height: 16)
                     }
@@ -377,8 +385,8 @@ struct SavedUsageRefreshButton: View {
                 if store.refreshingSavedAccountID == account.id {
                     ProgressView().controlSize(.mini).frame(width: 10, height: 10)
                 } else {
-                    Image(systemName: store.savedUsageErrors[account.id] == nil ? "arrow.clockwise" : "exclamationmark.circle")
-                        .font(.system(size: 10))
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
                 }
                 if !iconOnly { Text("Refresh") }
             }
@@ -392,6 +400,7 @@ struct SavedUsageRefreshButton: View {
             ? "Save this account’s login in Settings to refresh its usage."
             : "Refresh usage for \(account.displayEmail) without switching Codex."))
         .accessibilityLabel("Refresh usage for \(account.displayEmail)")
+        .accessibilityValue(store.savedUsageNotice(for: account) ?? "")
         .modifier(ButtonHoverFeedback(tint: .indigo, cornerRadius: 4))
     }
 }

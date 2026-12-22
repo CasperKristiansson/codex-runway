@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Darwin
 import AppKit
 
@@ -131,10 +132,15 @@ struct ResetCredits: Decodable {
     let availableCount: Int
 }
 
+extension Logger {
+    static let runwayRefresh = Logger(subsystem: "com.casperkristiansson.codex-runway", category: "Refresh")
+}
+
 enum CodexAppServerError: LocalizedError {
     case executableNotFound
     case invalidResponse
     case quotaWindowUnavailable
+    case noActiveAccount
     case authenticationExpired
     case unauthorized
     case workspaceRoutingUnavailable
@@ -148,6 +154,8 @@ enum CodexAppServerError: LocalizedError {
             return "Codex returned an invalid usage response."
         case .quotaWindowUnavailable:
             return "Codex did not report an allowance window with a refill time. Saved usage has been retained."
+        case .noActiveAccount:
+            return "Codex has no active account. Finish signing in, then refresh."
         case .authenticationExpired:
             return "This Codex login has expired or was revoked. Sign in again."
         case .unauthorized:
@@ -272,6 +280,7 @@ actor CodexAppServerClient {
         let profile = method == "account/usage/read"
         var expected: AccountReadResponse?
         var renewed = false
+        var waitedForSignIn = false
         var delays = [Duration.seconds(2), .seconds(6)].makeIterator()
 
         func identity(refresh: Bool = false) async throws -> AccountReadResponse {
@@ -294,6 +303,11 @@ actor CodexAppServerClient {
 
                 let before = try await identity()
                 if let expected, expected != before { throw CodexAppServerError.invalidResponse }
+                // Desktop can briefly report no account between logout and login.
+                // Never send a quota request in that gap or retry a rejected session here.
+                if home == nil, !profile, before.account == nil {
+                    throw CodexAppServerError.noActiveAccount
+                }
                 expected = before
                 let data: Data
                 do {
@@ -311,6 +325,10 @@ actor CodexAppServerClient {
                     throw CodexAppServerError.server("Account changed during usage refresh. Try again.")
                 }
                 return result
+            } catch CodexAppServerError.noActiveAccount where LoginKeychain.background && !waitedForSignIn {
+                waitedForSignIn = true
+                Logger.runwayRefresh.notice("No active account during background refresh, retrying once")
+                try await Task.sleep(for: .seconds(10))
             } catch CodexAppServerError.workspaceRoutingUnavailable {
                 guard let delay = delays.next() else { throw CodexAppServerError.workspaceRoutingUnavailable }
                 try await Task.sleep(for: delay)
