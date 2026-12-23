@@ -55,7 +55,7 @@ struct WeeklyReserveCard: View {
                 } else if enabled {
                     let recent = store.reserveReading
                     let verified = recent?.key == WeeklyReserve.key(account) && !store.loginRecoveryPending
-                    Text(verified ? "Checks every 15 minutes, then every minute at 15% or less." : "Waiting for a verified weekly reading.")
+                    Text(verified ? "Checks every 15 minutes, then every \(WeeklyReserve.frequentCheckMinutes) minutes at \(WeeklyReserve.frequentCheckThreshold)% or less." : "Waiting for a verified weekly reading.")
                         .font(.system(size: 12)).foregroundStyle(ReserveStyle.muted)
                 }
             }

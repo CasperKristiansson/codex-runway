@@ -218,7 +218,7 @@ final class RunwayStore: ObservableObject {
         if !force {
             guard let recent = reserveReading, recent.key == key,
                   recent.reading.remaining <= Double(WeeklyReserve.frequentCheckThreshold),
-                  now().timeIntervalSince(recent.reading.checked) >= 45 else { return }
+                  now().timeIntervalSince(recent.reading.checked) >= WeeklyReserve.frequentCheckInterval else { return }
         }
         guard (try? isCurrentAccount(account)) == true else { return }
         checkingReserve = true
@@ -251,6 +251,9 @@ final class RunwayStore: ObservableObject {
             Logger.runwayRefresh.notice("Weekly reserve verified for active account")
         }
         reserveReading = (key, reading)
+        // A dashboard refresh counts too. Schedule from the completed read so
+        // request latency doesn't make the next five-minute tick arrive early.
+        reserveTimer?.fireDate = reading.checked.addingTimeInterval(WeeklyReserve.frequentCheckInterval)
         guard var notice = reserve.claim(reading, for: account) else { return false }
         do {
             notice.outcome = try await closeDesktop() ? .quit : .alreadyClosed
@@ -549,7 +552,7 @@ final class RunwayStore: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
-        let reserveTimer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+        let reserveTimer = Timer(timeInterval: WeeklyReserve.frequentCheckInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in await self?.checkReserve() }
         }
         RunLoop.main.add(reserveTimer, forMode: .common)

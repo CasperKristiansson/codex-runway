@@ -5,6 +5,8 @@ import Foundation
 struct WeeklyReserve {
     static let threshold = 5
     static let frequentCheckThreshold = 15
+    static let frequentCheckMinutes = 5
+    static let frequentCheckInterval = TimeInterval(frequentCheckMinutes * 60)
     let defaults: UserDefaults
 
     struct Reading: Codable, Equatable {

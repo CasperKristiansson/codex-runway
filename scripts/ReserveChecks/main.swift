@@ -70,19 +70,33 @@ struct ReserveChecks {
         precondition(rules.reading(ActiveCodexAccount(identity: primary.identity, rateLimits: invalid),
                                    for: f.account, started: f.now, now: f.now) == nil)
 
+        f.used = 84.99
+        await first.refreshActiveAccount()
+        f.now.addTimeInterval(300)
+        await first.checkReserve()
+        precondition(f.probes == 0, "Above 15% only the ordinary refresh is needed")
+        f.used = 85
         await first.refreshActiveAccount()
         precondition(f.closes == 0 && first.reserveReading != nil)
+        f.now.addTimeInterval(299)
         await first.checkReserve()
         precondition(f.probes == 0)
+        f.now.addTimeInterval(1)
+        f.used = 94.99
+        await first.checkReserve()
+        precondition(f.probes == 1 && f.closes == 0)
         f.used = 95
-        f.now.addTimeInterval(60)
+        f.now.addTimeInterval(299)
+        await first.checkReserve()
+        precondition(f.probes == 1 && f.closes == 0, "A probe also starts a new five-minute interval")
+        f.now.addTimeInterval(1)
         f.live = false
         await first.checkReserve()
         await first.refreshActiveAccount()
         precondition(f.closes == 0 && rules.notice(f.account) == nil)
         f.live = true
         await first.checkReserve()
-        precondition(f.probes == 1 && f.closes == 1 && f.warnings == [.quit])
+        precondition(f.probes == 2 && f.closes == 1 && f.warnings == [.quit])
         let second = store()
         f.used = 100
         rules.setEnabled(false, for: f.account)

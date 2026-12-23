@@ -2,7 +2,7 @@
 
 ## Installed behavior
 
-The native app implements a one-time desktop quit. Enable **Weekly reserve** in Accounts for the current identity or use the account row’s menu. This Mac checks the active login and its actual weekly quota on ordinary refreshes. At 15% remaining or less, a lightweight check runs about once a minute when the login is idle. Sleeping, switching, failed reads and in-flight work can delay detection.
+The native app implements a one-time desktop quit. Enable **Weekly reserve** in Accounts for the current identity or use the account row’s menu. This Mac checks the active login and its actual weekly quota on ordinary refreshes. At 15% remaining or less, Runway checks about every five minutes when the login is idle. A successful dashboard reading restarts the five-minute interval. Sleeping, switching, failed reads and in-flight work can delay detection.
 
 At 5% remaining or less, Runway records the trigger, requests a normal quit of the combined ChatGPT desktop app and shows a pop-up with **Open Accounts**. A declined or unconfirmed quit is reported. The notice stays in Accounts. You can reopen ChatGPT for chat immediately, and coding can also resume. The rule rearms on a verified new weekly window. Runway does not force quit, change logins, stop standalone CLI processes or install hooks.
 
