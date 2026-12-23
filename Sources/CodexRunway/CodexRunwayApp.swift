@@ -9,6 +9,34 @@ final class CodexRunwayApp: NSObject, NSApplicationDelegate {
     private var hubController: RunwayHubController?
     private var hubSocket: RunwayHubSocket?
     private var menuController: StatusPanelController?
+    private var reservePanel: NSPanel?
+
+    private func showReserveNotice(_ account: CodexAccount, notice: WeeklyReserve.Notice) {
+        reservePanel?.close()
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable],
+                            backing: .buffered, defer: false)
+        panel.title = "Codex Runway"
+        panel.titlebarAppearsTransparent = true
+        panel.appearance = NSAppearance(named: .aqua)
+        panel.backgroundColor = .white
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.isMovableByWindowBackground = true
+        let view = WeeklyReserveAlert(email: account.displayEmail, notice: notice, dismiss: { [weak panel] in
+            panel?.close()
+        }, accounts: { [weak self, weak panel] in
+            panel?.close()
+            self?.menuController?.showSettings(accounts: true)
+        })
+        let host = NSHostingView(rootView: view)
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        panel.center()
+        reservePanel = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
 
     static func main() {
         let app = NSApplication.shared
@@ -25,6 +53,9 @@ final class CodexRunwayApp: NSObject, NSApplicationDelegate {
         catch HubError.busy { NSApp.terminate(nil); return }
         catch { NSLog("Codex Runway: local hub bridge unavailable.") }
         menuController = StatusPanelController(store: store, backupManager: backupManager)
+        store.onReserveReached = { [weak self] account, notice in
+            self?.showReserveNotice(account, notice: notice)
+        }
         store.loadSavedLoginsAtLaunch()
         hubController = RunwayHubController(store: store, backups: backupManager, openNative: { [weak self] in self?.menuController?.showSettings() })
         hubSocket?.start()

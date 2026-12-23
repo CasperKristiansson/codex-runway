@@ -75,6 +75,10 @@ struct SettingsView: View {
                     Text(message).font(.callout)
                         .foregroundStyle(store.loginStatusIsError ? Color.red : Color.secondary)
                 }
+                if let current = store.accounts.first(where: { $0.id == store.activeAccountID }),
+                   WeeklyReserve.key(current) != nil {
+                    WeeklyReserveCard(account: current)
+                }
                 if store.accounts.isEmpty && unlinked.isEmpty {
                     Button("Save Current Login") { Task { await store.saveCurrentLogin() } }.disabled(loginBlocked)
                 } else {
@@ -269,6 +273,12 @@ private struct AccountSettingsRow: View {
                 Button(current ? "Reconnect" : "Reconnect…") { Task { await store.reconnectLogin(login) } }.disabled(blocked)
             }
             if let account {
+                if WeeklyReserve.key(account) != nil {
+                    Toggle("5% weekly reserve", isOn: Binding(get: { store.reserve.enabled(account) },
+                        set: { store.setReserve($0, for: account) }))
+                        .disabled(store.isManagingLogin || store.checkingReserve)
+                    Divider()
+                }
                 Button("Move Up") { store.moveAccount(id: account.id, by: -1) }
                     .disabled(store.accounts.first?.id == account.id)
                 Button("Move Down") { store.moveAccount(id: account.id, by: 1) }

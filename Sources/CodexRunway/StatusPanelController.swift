@@ -127,8 +127,8 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         hidePanel()
     }
 
-    func showSettings() {
-        settingsNavigation.tab = 3
+    func showSettings(accounts: Bool = false) {
+        settingsNavigation.tab = accounts ? 0 : 3
         settingsNavigation.resetAccountFilter()
         hidePanel()
         if settingsWindow == nil {

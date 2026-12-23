@@ -7,6 +7,7 @@ struct RateLimitsReadResponse: Decodable {
     let accountId: String?
     let rateLimits: RateLimitSnapshot
     let rateLimitResetCredits: ResetCredits?
+    var rateLimitsByLimitId: [String: RateLimitSnapshot]? = nil
 }
 
 struct ActiveCodexAccount {
@@ -120,6 +121,7 @@ struct RateLimitSnapshot: Decodable {
     let primary: LimitWindow?
     let planType: String?
     var secondary: LimitWindow? = nil
+    var limitId: String? = nil
 }
 
 struct LimitWindow: Decodable {
@@ -343,6 +345,13 @@ actor CodexAppServerClient {
             guard identity.account?.email?.isEmpty == false else { throw CodexAppServerError.invalidResponse }
             let usage = try JSONDecoder().decode(ProfileUsageResponse.self, from: data)
             return ActiveAccountProfile(identity: identity, usage: usage)
+        }
+    }
+
+    /// Short check near the weekly reserve. No benefits, history or saved login work.
+    func readReserveUsage() async throws -> ActiveCodexAccount {
+        try await readUsage(method: "account/rateLimits/read", executablePath: nil, home: nil, configuration: nil) { identity, data in
+            ActiveCodexAccount(identity: identity, rateLimits: try JSONDecoder().decode(RateLimitsReadResponse.self, from: data))
         }
     }
 
